@@ -1,13 +1,10 @@
-# Sprite Sound Framework - Reverberated 1.4.2
+# Sprite Sound Framework - Reverberated 1.4.3
 
-This build replaces SSF's loose Harmony DLL loader with a required dependency
-on **daggerfall.harmony.dfmod**. It is based on the final packaged 1.4.1, including
-the maintainer's Reverberated manifest. The 1.4.1 archive is preserved separately.
+Reverberated gives sprites positional sound, keeps animal sounds from cutting each other off and helps nearby musicians play the same song together.
 
-**Status:** source compiled; 32 migration checks and 19 conductor checks passed.
-This is not a gameplay-tested release or a set of prebuilt platform .dfmod files.
-The known Tavern timing observation remains unresolved. This change concerns
-startup and compatibility hooks; sound configuration and recordings are unchanged.
+**What changed in 1.4.3**
+
+Another mod loading a second copy of Harmony could leave every sprite silent. SSF now checks which copy it shares with Daggerfall.Harmony. If both use the supported copy, SSF warns once and continues its startup checks. In [Barum’s test](ValidationRecords/Barum-1.4.3.md), blacksmith sounds returned with Better Town Performance enabled and both libraries loaded. Thanks to Barum for helping track this down!
 
 **AI Disclaimer: This mod and patch were written with Generative AI. For the patch itself, I used ChatGPT
 then switched to Codex.**
@@ -20,47 +17,18 @@ game when exiting interiors and I am unfamiliar with C#.**
 As it stands now, I want to at least have an open source patch with as much documentation as possible out
 there for more talented individuals to come after and make the most out of this code and patch.**
 
-## Requirements and installation for players
+## Using the mod
 
-- DFU 1.1.1 is the development target.
-- Install and enable Daggerfall.Harmony **2.4.2.2**, providing Harmony **2.4.2.0**,
-  above Reverberated. Later provider builds pass the minimum-version check but
-  must still supply the supported library and startup contract. Future Harmony
-  library versions need a deliberate compatibility review.
-- Install the built Reverberated .dfmod and the desired SSF sound pack. Only one
-  SSF/Reverberated edition should be enabled.
-- Reverberated no longer supplies or opens a loose 0Harmony.dll. An old loose DLL
-  may cause a version conflict. Back it up outside active loading folders only
-  after checking whether another mod requires it; this patch never deletes it.
-- The old instruction to pair Harmony .dfmod with SSF's loose DLL is obsolete for
-  1.4.2. It still describes the older 1.4.1 setup, not this build.
+1. For the DFU 1.1.1 development target, enable [Daggerfall.Harmony](https://www.nexusmods.com/daggerfallunity/mods/1192) before Reverberated. Use provider 2.4.2.2 or later supplying library 2.4.2.0. Use only one enabled copy of each mod.
+2. Choose the Windows, OSX (macOS) or Linux64 ZIP that matches the DFU executable. For Windows DFU under Proton, choose Windows. Extract only the .dfmod to StreamingAssets/Mods in the active game folder. Replace the previous SSF edition and keep your sound packs. Flat Replacer is optional. The Source ZIP is for development.
+3. Provide the desired WAV and per-sprite JSON files under StreamingAssets/Sound/SpriteSounds. Preserve exact case. Existing packs need no schema changes.
+4. For a test, enable Options → Enable Mod Logging before restarting. It defaults to off. Current and previous files are Mods/Logs/SSF/ssf.log and Mods/Logs/SSF/ssf-prev.log. [Read the startup log](DEBUG-LOGGING.md) and [compare test runs](RETEST.md).
 
-Provider: https://www.nexusmods.com/daggerfallunity/mods/1192
+## For maintainers
 
-Upstream instructions: https://github.com/VNGNCTeam/Daggerfall.Harmony
+[Build and reproduce](BUILD.md) · [Validation](VALIDATION.txt) · [Changes](CHANGELOG.md) · [Harmony checks](HARMONY-MIGRATION.md) · [Source guide](SpriteSoundFramework-main/README.md)
 
-## Enable Mod Logging
-
-In DFU Mod Options, open Sprite Sound Framework and its **Options** section.
-
-The checkbox is titled **Enable Mod Logging**, defaults to **off**, and has this
-exact tooltip:
-
-> Creates separate log file directory in the Mods Folder under 'Logs/SSF'. Used for diagnosing issues with the mod.
-
-Apply the setting through DFU's settings window. The callback applies it during
-play without restarting audio or rebuilding the mod. DFU saves the preference.
-
-When off, no SSF diagnostic directory is created and periodic voice, animal and
-ensemble samples are skipped. Existing logs remain untouched. Actionable warnings
-and errors still use Unity's normal log, as in the former release edition.
-
-When on, diagnostics go to the loaded mod's own `Logs/SSF/SSF.log`. The first
-activation in a new game session rotates the old file to `SSF-prev.log`. Disabling
-closes the file. Re-enabling in the same session appends without another rotation.
-An entirely disabled session leaves both existing logs unchanged. If enabled
-logging cannot open its directory, it warns once and falls back to Unity's log;
-disabling the checkbox also stops those fallback diagnostic messages.
+The blacksmith clangs provide background atmosphere and can play independently of the animation. This test covered startup and audible playback. The earlier tavern timing observation remains a separate question. Triggered sounds and loops still handle pauses at different points.
 
 ## Configuration and code both matter
 
@@ -141,8 +109,8 @@ gapless mixer. An inaudible band does not preload its next song.
 
 ## Debugging
 
-The existing logger still writes `<loaded mod directory>/Logs/SSF/SSF.log` and
-rotates the previous session to `SSF-prev.log`. Search for `[Ensemble]`:
+The existing logger still writes `<loaded mod directory>/Logs/SSF/ssf.log` and
+rotates the previous session to `ssf-prev.log`. Search for `[Ensemble]`:
 
 | Event | Plain-language meaning |
 | --- | --- |
@@ -165,47 +133,3 @@ SpriteSounds directory and optionally `--keys 182_37 182_50` to check a prospect
 group's common filenames and WAV durations without launching the game. With no
 keys it compares all musician configs; runtime grouping is local, not library-wide.
 
-## Build this source package
-
-Use `DeveloperTests/Build-build.ps1` with `-UnityEditorDirectory`,
-`-DfuProjectDirectory`, and `-HarmonyAssembly`. Supply Lib.Harmony 2.4.2's **net472**
-0Harmony.dll as the compile reference, stored outside the release package.
-The script uses the project's existing Library/ScriptAssemblies and Unity 2019.4
-compiler. It creates `BuildOutput/SSF-Reverberated-142` locally.
-
-Copy that generated folder to `Assets/Untracked/ModBuilder/SSF-Reverberated-142`
-in the DFU project, open its generated manifest in Mod Builder, and build the
-required platform asset bundles. The staging manifest includes SSF's precompiled
-`.dll.bytes` and modsettings.json, not the C# files or Harmony DLL. No game or
-project folder is changed by the script itself.
-
-Keep the old SSF source folder out of Assets when testing the new staged assembly;
-duplicate classes from old source can obscure which implementation is running.
-Do not install a .dll.bytes file directly as a mod. It must be bundled by Mod Builder.
-
-This separate compilation step supplies the explicit Harmony reference without
-modifying DFU's ModAssemblyBuilder or copying Harmony into the mod. The normal
-source manifest is retained for review and custom build pipelines; the generated
-staging manifest is the intended packaging route for this build.
-
-However, should you not want to build the mod yourself, a prebuilt copy for WIN/OSX/LINUX64
-has been provided for you under [Builds/StandaloneLinux64](Builds/StandaloneLinux64),
-[Builds/StandaloneOSX](Builds/StandaloneOSX), and [Builds/StandaloneWindows](Builds/StandaloneWindows).
-
-## Developer validation and evidence
-
-- `DeveloperTests/Run-HarmonyTests.ps1`: real Harmony 2.4.2 patching under Unity Mono,
-  with DFU/Unity stand-ins, in vanilla and NPCFR-present configurations.
-- `DeveloperTests/Run-Tests.ps1`: the existing 19 simulated conductor checks.
-- `DeveloperTests/Run-SchemaTests.ps1`: manifest dependency and logging settings
-  checked with DFU's actual serializer and types.
-- `validate_package.py`: hashes, dependency declaration, excluded DLLs, source assets,
-  and comparison of unchanged playback files with the supplied 1.4.1 ZIP.
-- `audit_musicians.py`: existing read-only WAV/config audit; it does not test Harmony.
-- `HARMONY-MIGRATION.md`: rationale, file changes, expected logs, limits and manual
-  game checks. Read this before changing the bootstrap ordering.
-- `HARMONY-MIGRATION-EVIDENCE.json`: upstream commit and reference hashes.
-- `VALIDATION.txt`: what actually passed and what still needs game/platform testing.
-
-See [CHANGELOG.txt](CHANGELOG.txt) for 1.1 through this build. Historical notes describe the
-versions named in their headings and do not override current installation steps.

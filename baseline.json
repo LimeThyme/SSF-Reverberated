@@ -1,0 +1,59 @@
+{
+    "source142": {
+        "SpriteSoundConfig.cs": "ca94edefc621224b6cc163b0fcb28a9c97a132617a259b66afa4ce5c7f34bf85",
+        "SpriteSoundEmitter.cs": "dac9b123d07754f7c1da910a0933ff9e8daecb6fb2b0e1c7a2ecacd6020ff1a2",
+        "SpriteSoundEnsembles.cs": "8a9dcff97e40eefa6c05d33e4b5b8945024158e2625d618fdb112541da126581",
+        "SpriteSoundHarmonyBootstrap.cs": "7a72cfc08ba482cebf978a0df4911e2654236b57b9d55cbc2e954dd26574cbed",
+        "SpriteSoundIdentity.cs": "d8e6d0a4feb45c370153cd4ea514d3e5159d23f71b40bf227d154ba9a0032ecd",
+        "SpriteSoundKeyResolver.cs": "6c3856588458ef09cd513d8d8152f23a1710e71c4c45b3b539358916dbcf2237",
+        "SpriteSoundLog.cs": "be25c69043995ad6b0157f4b3290b70e6b6d57b5a2e200ceb6db2c78f24d798e",
+        "SpriteSoundManager.cs": "44a5d4f7a5f52be1b9b735975b5d5e1e6068c04c0c189a73e22f82b621f27bba",
+        "SpriteSound_DFUIntegration.cs": "edfc5668db3cd9afc8fe7c32e9df77cf8625db586a5f81915504ece76ea61ade",
+        "SpriteSound_NPCFRPatch.cs": "5e5afbff53c05b2a6db605524f37a85e7f512a3f453d3d7edab510f862fdc75b"
+    },
+    "source11": {
+        "SpriteSound_NPCFRPatch.cs": "dc4fdbf33f8d8b1f9d2bb210de3bc3602f90279a0757eef599c83a23b6d4184c",
+        "SpriteSoundConfig.cs": "3f023a5d7bb00761e2b6a6b794959ab529fed2df2467173f37e403cf4e4c1fd9",
+        "SpriteSoundEmitter.cs": "7b1bca843f351bb23d78883b5eee41eedc3c541a605f143cd5b047a76923702f",
+        "SpriteSoundIdentity.cs": "1696fb6e81e087b0582b22c3fdcb5369ec4649fba59f6c61a1adce9163186035",
+        "SpriteSoundKeyResolver.cs": "e00e8a5b9345bf7d75203e32b0ffc4d63e53d8e9b8896e84be6ac7e74fdb1b56",
+        "SpriteSoundManager.cs": "e33f290779f5482c18e83b63c564434158a7a949ea90caca301b5d730e8b7fb5",
+        "SpriteSound_DFUIntegration.cs": "e5b359ef77297a52de504050989c2f588e8c922abd27b78210c24d9172e68bf2"
+    },
+    "candidate_zip": "f99a066c0f40da04cee137409fdf361b316cfe855350c59b558ce7bb949412c8",
+    "comparison": "3270033bcc299c1d84e6f79c3066c0a41ac305c994f0ad8cf4537853a9aee033",
+    "installed_package": "e6ad777e536ce4ece2c4a20d8a406383026443c9e693fc35e88f03ab38642841",
+    "identity": {
+        "ModTitle": "Sprite Sound Framework - Reverberated",
+        "ModAuthor": "Codex, MasterRoshieHehe, Clerical Error",
+        "ContactInfo": "https://discord.gg/NCrDfzSMpz",
+        "DFUnity_Version": "1.1.1",
+        "GUID": "3ae1e0cc-55a4-48b6-82e0-b4a97b217094",
+        "Dependencies": [
+            {
+                "Name": "daggerfall.harmony",
+                "IsOptional": false,
+                "IsPeer": false
+            }
+        ]
+    },
+    "settings": {
+        "Version": "1",
+        "Sections": [
+            {
+                "Name": "Options",
+                "Description": "",
+                "IsAdvanced": false,
+                "Keys": [
+                    {
+                        "$type": "DaggerfallWorkshop.Game.Utility.ModSupport.ModSettings.ToggleKey",
+                        "Name": "Enable Mod Logging",
+                        "Description": "Creates separate log file directory in the Mods Folder under 'Logs/SSF'. Used for diagnosing issues with the mod.",
+                        "Value": false
+                    }
+                ]
+            }
+        ]
+    },
+    "compile_reference": "7b9e756306fa3d7620e02a857c8927a6ab04973f9bd8a77d3866700a6deac55c"
+}

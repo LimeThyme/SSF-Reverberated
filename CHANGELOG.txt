@@ -1,445 +1,178 @@
-SPRITE SOUND FRAMEWORK - PATCH
-VERSION HISTORY: 1.1 THROUGH 1.4.2 
-
-The version labels below follow the development sequence supplied by the mod
-maintainer. Some historical manifests still contain 1.3.8 because version bumps
-were missed. Those preserved archives have not been rewritten. The current
-manifest was corrected in 1.4.1; this build advances it to 1.4.2.
-
-
-1.4.2 - SHARED HARMONY DEPENDENCY
-Changes since 1.4.1:
-
-- Requires daggerfall.harmony.dfmod ahead of Reverberated. Startup checks for
-  provider version 2.4.2.2 or newer and the supported Harmony library 2.4.2.0.
-- Removed SSF's explicit StreamingAssets/Mods/0Harmony.dll load and four/five-
-  argument reflection guesswork. Uses direct Harmony calls against a build reference.
-- Delays hook installation until the active provider has had its Start cleanup
-  opportunity, then checks hook retention on the next frame before discovery.
-- Reports missing/disabled dependencies, wrong order, unsupported versions,
-  conflicting assemblies, and individual hook results. Missing NPCFR is optional;
-  an unexpected NPCFR signature produces a warning. Missing vanilla cleanup fails startup.
-- Removes only SSF-owned patches on failure/shutdown and prevents duplicate startup.
-- Adds a standalone compile/staging script that excludes Harmony from distribution,
-  real-Harmony migration tests, a package validator and a detailed migration guide.
-- Retains the 1.4.1 audio, ensemble and logging implementation.
-
-Validation: full source compile passed; 32 migration checks using real Harmony
-and stand-in Unity/DFU APIs passed; 19 existing conductor checks passed. No new
-in-game, Mod Builder platform bundle or speaker timing validation is claimed.
-
-1.4.1 - LOG HEADER CLEANUP AND SOURCE DOCUMENTATION
-Changes since 1.4.0:
-
-- Clarified the log header when logging is turned back on during the same game
-  session. It now says "SSF logging resumed (same session)" instead of looking
-  like the start of another session. The first opening uses "SSF log session
-  opened". Re-enabling still appends to the existing file without rotating it.
-- Reviewed comments throughout all nine source files. They explain what each
-  system does, why its safeguards exist, what should happen, and which values
-  to inspect when diagnosing a problem.
-- Compared the patch with the seven original source files supplied by the
-  maintainer. Added a detailed change guide and method-by-method comparison,
-  with file hashes identifying the exact originals used.
-- Corrected the development history: original SSF already had global musician
-  synchronization and assigned loaded clips before playback. Local ensembles
-  replace that earlier synchronization system. A missing clip assignment in an
-  intermediate patch was a patch regression, not a defect in the supplied original.
-- Documented inherited behavior as well as new work. Identity storage and sound
-  key resolution remain unchanged; NPC Flat Replacer hooks retain their behavior
-  apart from routing messages through the logger.
-- Recorded debugging limits, including the unresolved Tavern timing observation,
-  the difference between reported timing and audible alignment, and the remaining
-  pause boundary for frame-triggered one-shots.
-- Corrected ModVersion to 1.4.1 and added this version history.
-
-Validation: source compilation passed. The header revision passed 13 logging
-toggle checks and 10 logger filesystem checks. The subsequent original-source
-comment review left executable code identical across all nine files.
-
-1.4.0 - ONE BUILD WITH OPTIONAL LOGGING
-Changes since 1.3.9-DEBUG:
-
-- Reunified the debug and release approach into one mod, retaining the latest
-  animal playback safeguards and local musician ensemble system.
-- Added an "Enable Mod Logging" checkbox under Options in DFU's Mod Options.
-  It defaults to off, and DFU saves the preference.
-- Added the tooltip: "Creates separate log file directory in the Mods Folder
-  under 'Logs/SSF'. Used for diagnosing issues with the mod."
-- Applying the setting turns diagnostics on or off during play without restarting
-  the emitter or the musician group's playback.
-- When disabled, skips periodic diagnostic sampling and closes the dedicated
-  writer. Existing log files remain untouched. Operational warnings and errors
-  can still appear in Unity's normal log.
-- When enabled, writes to Logs/SSF beside the loaded mod. The first activation
-  during a game session rotates SSF.log to SSF-prev.log. Later activations append
-  to SSF.log, preserving earlier information from the same session.
-- A session with logging disabled throughout does not rotate old logs. If enabled
-  logging cannot open its destination, diagnostics fall back to Unity's log;
-  disabling logging also stops that diagnostic fallback.
-- Bundled modsettings.json and registered the settings callback so the checkbox
-  is available in the game rather than requiring a separate debug binary.
-
-Validation: compiled against the installed Unity/DFU assemblies; verified the
-settings with DFU's deserializer; passed 10 filesystem checks, 12 initial toggle
-checks, and 19 conductor tests, including playback with logging disabled. Supplied
-gameplay logs confirmed disabling and re-enabling with same-file append. Logs
-alone cannot establish what was audible while diagnostics were disabled.
-
-1.3.9-DEBUG - LOCAL MUSICIAN ENSEMBLES
-Changes since 1.3.8-DEBUG:
-
-- Replaced the single global musician song/start time with a conductor for each
-  local group. Separate stages can choose and play songs independently.
-- Groups musicians by scene, optional group label, and distance. Every pair must
-  fit within the smaller configured radius, preventing a chain of nearby flats
-  from linking distant stages into one group.
-- Added optional musicianSyncGroup and musicianGroupRadius JSON fields. The
-  default radius is 12 world units; existing musician configurations remain usable.
-- Chooses only song suffixes available to every member. A musician's extra solo
-  track cannot interrupt the group with a different song. Groups with no usable
-  shared song stay silent and report the reason.
-- Loads the required parts before scheduling playback. Rejects parts whose
-  durations differ by more than 100 milliseconds. Smaller differences are treated
-  as export padding, with the shortest part determining when the group advances.
-- Schedules audible members against the same Unity audio clock, 150 milliseconds
-  ahead, using sample positions. Musician pitch stays at 1 and Doppler is disabled.
-- Saves a shared song position during game pause and schedules members together
-  on resume. A musician returning to hearing range joins the current song position.
-- Makes song changes a group decision. Adding/removing musicians rebuilds the
-  group; scene resets cancel obsolete loads and scheduled playback.
-- Prevents ordinary randomized sound selection from changing musician state and
-  suppresses frame-triggered one-shots on musician emitters.
-- Adds bounded load waits, rejection of unusable songs, and recovery when a source
-  unexpectedly stops. Avoids immediately repeating a song when another is available.
-- Adds ensemble logs for membership, selection, loads, scheduling, pause/resume,
-  sample positions, rejected songs, recovery and group retirement.
-- Includes a read-only musician asset audit and simulated audio-device tests.
-
-Validation: initial conductor suite passed 18 tests. The library audit found 13
-musician keys sharing six song suffixes, all within the duration tolerance. Later
-gameplay tests exercised ensembles, including a reported six-flat stress test.
-Matching names and durations do not prove matching musical arrangements.
-
-1.3.8-DEBUG / 1.3.8-RELEASE - PRESERVED PLAYBACK, TWO EDITIONS
-Changes since the tested 1.3.8 baseline:
-
-Shared:
-- Preserved the tested playback fixes while preparing separate source packages.
-- Added maintenance comments, build instructions and validation notes.
-- Retained the existing mod identity and compatibility hooks.
-
-Debug edition:
-- Preserved detailed playback diagnostics and expanded comments in plain language
-  for future troubleshooting and development.
-- Added a dedicated SSF logger for the mod's messages, instead of requiring users
-  to find all diagnostics among unrelated Unity messages.
-- During this development stage, replaced the initial application-data log
-  location and timestamped files with Logs/SSF beside the loaded mod.
-- Limited normal retention to SSF.log for the current logging session and
-  SSF-prev.log for the preceding one. Left older timestamped files untouched.
-- Added immediate writes, orderly shutdown, protection against competing writers,
-  and fallback to Unity's log when the dedicated destination cannot be used.
-
-Release edition:
-- Removed temporary diagnostic sampling and detailed telemetry while retaining
-  the tested playback behavior.
-- Kept operational messages, warnings and errors in Unity's normal log.
-- Used more general comments to explain the framework to other maintainers.
-
-Validation: both editions compiled; syntax comparisons checked preservation of
-playback logic. The revised debug logger passed 10 filesystem checks. These were
-source packages, not separately gameplay-certified binaries.
-
-1.3.8 - UNTOUCHED TESTED BASELINE
-Reference point for this version history:
-
-This is the preserved working snapshot called the untouched tested baseline.
-"Untouched" means the archived snapshot was preserved; it does not mean it was
-the original author's unmodified source. It already contained the animal playback
-and pause work completed before the debug/release split:
-
-- Gave SSF a dedicated child audio source and filter so native animal playback
-  could not rewind or change the same source.
-- Selectively suspended native random animal playback once a replacement clip
-  was ready, then restored saved enabled states when SSF relinquished control.
-- Added generation checks after asynchronous loads and controlled playlist
-  ownership to prevent obsolete requests or repeated discovery from restarting
-  the wrong playback session.
-- Preserved established fixed-loop positions when leaving hearing range and
-  guarded playlist startup against game pause, including loads finishing late.
-- Applied DFU's sound-volume setting, adjusted distance fades and source priority,
-  added a boundary margin to avoid rapid range toggles, and filtered wall checks.
-- Retained sound-key resolution, sprite discovery, configuration loading and
-  clip caching, along with the earlier global musician approach.
-
-The recorded final animal pause check showed 52 resumes preserving sample
-positions and generation, with no starts while paused. This describes that test,
-not a guarantee that every sound path or environment has been verified.
-
-NOTES FOR ALL VERSIONS
-
-- The missing Dynamic Music issue was resolved by restoring its missing file;
-  it was not an SSF code fix and is not claimed as one here.
-- Musical parts still need matching composition, tempo and alignment. SSF does
-  not time-stretch recordings, remove leading silence or synchronize animations.
-- This package contains source. Build it with DFU Mod Builder to produce the
-  installable .dfmod. The version correction does not update an existing binary.
-
-
-========================================================================
-EARLY HISTORY: ORIGINAL RELEASE THROUGH TESTED BASELINE
-========================================================================
-
-SPRITE SOUND FRAMEWORK - EARLY DEVELOPMENT CHANGELOG
-1.1 TO 1.3.8
-
-REFERENCE AND VERSION BOUNDARIES
-
-This history compares SpriteSoundSource.zip, every .cs.bak.* text backup (excluding
-Unity .meta files), and the seven current .cs files in the supplied
-Untracked Unity Source/SpriteSoundFramework-main folder.
-
-The ZIP's manifest explicitly says 1.1. The folder's manifest explicitly says
-1.3.8. No intermediate release manifests establish which snapshot was called 1.2,
-1.3, or 1.3.1 through 1.3.7. The entries below therefore use the actual backup
-labels. They describe changes present BY each snapshot, not exact edit times or
-invented release numbers. Backups of different files are not complete releases.
-
-Some labels and disk dates conflict. In particular, the emitter backups labelled
-10-03 were last modified on October 4, and the manager backup labelled
-10-01-2026-1108 was last modified on October 4. Copying or renaming can affect
-these dates. The labels are retained exactly; the code differences are the evidence.
-
-All seven current .cs files are byte-for-byte identical to both previously saved
-Codex tested-baseline archives. Consequently, this folder reaches the tested 1.3.8
-endpoint, including the ownership and pause changes documented there. It cannot
-be used to assign every change exclusively to the pre-Codex period.
-
-1.1 - ORIGINAL RELEASE
-Source: SpriteSoundSource.zip. Creator attribution supplied by the maintainer:
-MasterRoshiHeHe and AI; the manifest spells the author as MasterRoshieHehe.
-
-Features already present in this release:
-- Attached positional sound to sprites and billboards using WAV files and per-key
-  JSON configuration under StreamingAssets/Sound/SpriteSounds.
-- Supported looping sounds, randomized variants, musician tracks, volume, minimum
-  and maximum distance, linear/logarithmic distance attenuation, and sound triggers
-  tied to animation frames. Frame triggers already used a serializable list.
-- Indexed available WAV and JSON files at startup and cached loaded clips and
-  configurations to avoid repeatedly reading the same data.
-- Resolved sound identities from saved identity tags, texture names, or vanilla
-  archive/record numbers. Included NPC Flat Replacer/material compatibility hooks.
-- Discovered sprites through startup/transition scans and periodic scans in
-  exteriors, dungeons and castles. The later patches did not invent this scanner.
-- Attempted musician synchronization with one global song suffix and audio-clock
-  start time. Each musician sought into that common timeline when its clip loaded.
-- Used four visibility checks and a low-pass filter to muffle obstructed sounds.
-- Forwarded game pause changes from the manager to each emitter.
-
-Original limitations relevant to later work:
-- SSF used the AudioSource on the billboard itself, allowing another component
-  controlling that source to interfere with playback.
-- Reinitializing an emitter stopped playback. Rediscovery could reactivate it,
-  while enabling an object could immediately start its playlist.
-- Loads did not carry a cancellation ticket to reject obsolete playback sessions.
-- Range handling disabled the source outside the limit, except in small interiors.
-- Musician selection was global rather than per-stage, and the random selection
-  helper could update that shared state for an ordinary randomized sound.
-- Loaded clips WERE assigned before playback. The missing assignment seen later
-  was an intermediate patch regression, not a defect in this original release.
-
-ORIGINAL BACKUP CHECKPOINTS - NO FUNCTIONAL CHANGE
-Sources: SpriteSoundEmitter.cs.bak.06-15-2026,
-SpriteSoundManager.cs.bak.06-15-2026, SpriteSound_DFUIntegration.cs.bak.og.
-
-These preserve their respective original ZIP source after text normalization.
-The seven original files supplied in the earlier comparison also have identical
-C# tokens to the ZIP's seven source files. Raw file hashes can differ because of
-line endings; that does not establish a code change.
-
-BY EMITTER SNAPSHOT 09-28-2026 - CONTROL WHEN PLAYBACK STARTS
-
-- Added a single active-playlist flag to avoid launching another playlist while
-  one was already loading or playing.
-- Added explicit in-range state. Initialization and reactivation checked distance
-  before starting a loop, instead of starting every discovered sound immediately.
-- Deferred the playback check by one frame after an object was enabled, allowing
-  scene activation to settle before nearby sounds were considered.
-- Stopped playback when the component was disabled and reacquired the player
-  transform when it was not yet available.
-- Used a temporary logarithmic playback limit of twice maxDistance plus two units.
-  Updated the outer volume fade to fit that shorter test range.
-- Made the update path depend on the explicit range state. Range exit stopped
-  playback rather than using source disabling as the normal range mechanism.
-
-Purpose: reduce competing starts during transitions and prevent distant sprites
-from requesting playback unnecessarily. At this point, range return could still
-restart a loop from its beginning. Later snapshots refined this approach.
-
-DFU INTEGRATION CHANGE - PRESENT IN THE CURRENT FOLDER
-Source: SpriteSound_DFUIntegration.cs versus its .bak.og backup.
-
-- Changed repeated discovery of an already configured, same-key sprite to leave
-  its emitter alone. The scanner no longer called Reactivate every time.
-- Retained reinitialization when a pooled object's sound key actually changed.
-- Left scan intervals, save/transition hooks and manager creation unchanged.
-
-Purpose: let the emitter own playback rather than letting routine discovery
-restart it. The file's modification date is September 26, but there is no dated
-intermediate integration backup or release number confirming an exact boundary.
-
-BY EMITTER SNAPSHOT 09-28-2026-1515 - CANCEL OBSOLETE PLAYBACK
-
-- Added a playback generation number: a ticket identifying the current session.
-  Stopping or replacing the session invalidated work carrying an older ticket.
-- Tracked the specific playlist coroutine instead of stopping all coroutines.
-  Old cleanup could no longer clear the state belonging to a newer session.
-- Rechecked the ticket, object activity, source activity and range after loading
-  and before starting playback. Disabled sources were no longer force-enabled.
-- Made initialization with the same key preserve playback and refresh the sensor.
-- Left an already playing, correct fixed-loop clip alone instead of resetting it.
-- Added a two-unit exit margin beyond the entry boundary, reducing rapid start/stop
-  changes when the player hovered near the edge of hearing range.
-- Added extensive comments describing lifecycle ownership and intended safeguards.
-
-Historical regression: this snapshot placed the musician/random playlist block
-inside the fixed-loop branch after a yield break, making that block unreachable.
-That layout persists in the 10-01-2026-0619 backup. The 0902 backup moves the block
-out again. These are development snapshots, not evidence of fully working releases.
-
-BY EMITTER SNAPSHOT 10-01-2026-0619 - PRESERVE RANGE-PAUSED LOOPS
-
-- Added separate flags for distance suspension and manager/game pause.
-- Paused an established source when leaving range so it could continue from its
-  saved position on return. An active loading/playlist coroutine still used a
-  hard stop, so this was not the same treatment for every playback mode.
-- Restricted unpause to a source actually paused by the manager and still eligible
-  to play. Closing a menu should not wake a source still suspended by distance.
-- Increased the logarithmic range multiplier from the temporary 2x to 5x.
-- Added Editor-only messages when Unity changed a source's virtual voice state,
-  reporting identity, playing state, distance, gain and priority.
-
-Purpose: distinguish a temporary pause from the end of a clip and investigate
-whether Unity was advancing a source without mixing it into the audible output.
-
-BY EMITTER SNAPSHOT 10-01-2026-0902 - ALIGN DISTANCE AND OBSTRUCTION
-
-- Separated configured distances from the effective distance assigned to Unity.
-  Logarithmic sources received configured maxDistance x 5 + 2; linear sources
-  retained their configured maximum.
-- Used the effective distance in the main sensor's playback boundary and removed
-  the previous extra outer fade at this stage.
-- Made hard stops call Stop even when isPlaying was false, covering paused sources.
-- Updated Reactivate to use range suspension/resumption instead of always stopping.
-- Replaced raw linecasts with multi-hit ray checks that ignore triggers, the
-  emitter's own colliders, billboards and other emitter colliders.
-- Made virtual-voice diagnostics available outside UNITY_EDITOR builds as well.
-- Corrected the branch placement described above, making the musician/random
-  playback block reachable again.
-
-Remaining regression: that branch still lacked its own audioSource.clip assignment;
-only fixed loops assigned the newly loaded clip. The final 1.3.8 source restores it.
-The helper named HasStaticOccluder filters collider types, not Unity's static flag.
-
-BY MANAGER SNAPSHOT 10-01-2026-1056 - AUDIO DEVICE DIAGNOSTICS
-
-- Logged Unity's configured real voices, virtual voices and sample rate at startup.
-- Left sound indexing, caching, emitter registration and global musician selection
-  unchanged. The final 1.3.8 manager matches this snapshot's text.
-
-Purpose: make device limits visible while investigating cutoffs and virtual voices.
-Reporting a voice limit does not increase it or guarantee an audible source.
-
-BY EMITTER SNAPSHOT 10-03-2026-0519 - CONSISTENT RANGE CALCULATION
-
-- Changed the secondary range helper to use effectiveAudioDistance directly.
-  It had been multiplying an already-expanded AudioSource.maxDistance again,
-  causing disagreement between reactivation and the main sensor.
-- Expanded explanations of distance behavior and the earlier patch decisions.
-
-Purpose: make different playback paths agree about whether a sprite is in range.
-Most of this snapshot's large increase in file size is commentary, not new logic.
-
-BY EMITTER SNAPSHOT 10-03-2026-1027 - SMOOTH FADE AND VOICE PRIORITY
-
-- Added a smooth outer fade for logarithmic sounds before range suspension.
-  The tail is 25 percent of effective distance, clamped to 6-12 world units.
-- Used the end of that tail as the suspension boundary while retaining the
-  additional two-unit exit margin. Linear sounds do not receive this tail.
-- Updated volume before making the range decision, allowing the fade to reach zero.
-- Assigned nearby sources priority 112 and gradually reduced their preference
-  toward priority 220 farther away. In Unity, lower numbers mean higher priority.
-
-Purpose: soften the audible boundary and favor nearby sounds when voices compete.
-The change does not raise Unity's voice capacity or remove its spatial attenuation.
-
-TEMPORARY DUPLICATE-LOOP OFFSET EXPERIMENT
-Sources: emitter .bak.10-03-2026-1106 and manager .bak.10-01-2026-1108.
-
-- Added a manager helper checking whether another initialized emitter shared a key.
-- When a duplicate existed, derived a starting position from the object's instance
-  ID rather than starting that loop at zero. Logged the chosen offset and duration.
-- Kept a single instance starting at zero. Offsets depended on object IDs and were
-  not a coordinated musician arrangement or a persistent save-game schedule.
-
-Purpose: vary the phase of repeated copies of the same ambient loop. This could
-also enter a sound midway through a call. The final source removes both the
-offset helper and duplicate-key manager helper, restoring new loops to time zero.
-This experiment should not appear as a retained feature of 1.3.8 or 1.4.1.
-
-1.3.8 - FINAL SOURCE IN THE SUPPLIED FOLDER
-Changes since the last emitter backup:
-
-- Moved SSF playback onto a dedicated child named SSF Audio with its own source
-  and low-pass filter. Removed the requirement to share the billboard's source.
-- For 201_ animal keys, suspended the native PlayRandomlyIfPlayerNear controller
-  only once a replacement was ready. Saved its prior enabled states and restored
-  them on disable, destruction or identity change.
-- Cleaned up the owned child when the emitter was destroyed.
-- Removed the duplicate-loop start-offset experiment; ordinary new loops start
-  at zero. Existing silence and timing inside WAV files remain intact.
-- Applied DFU's SoundVolume setting to both initial gain and ongoing distance gain.
-- Prevented loop startup or range resumption while paused. After loading, waited
-  for unpause before starting; an active playlist no longer treated pause alone
-  as completion of the current song.
-- Restored clip assignment for the musician/random playlist branch, repairing
-  the intermediate regression without changing the original global sync design.
-- Added generation/range/activity checks around frame-triggered one-shot loading.
-  This does not add the same post-load pause wait used by the loop playlist.
-- Added animal playback traces for starts, stops, range and manager pauses,
-  resumption, native suppression, voice changes and periodic sample observations.
-  Logs included source/object IDs, generation, cursor, gain and state flags.
-- Retained the earlier range margin, smooth fade, voice priority, filtered wall
-  checks, scanner behavior and controlled playlist lifecycle.
-
-Manifest differences from 1.1:
-- Changed the title to Sprite Sound Framework - Patch and version to 1.3.8.
-- Expanded credits and the description to reflect patch work.
-- Changed build asset paths to Assets/Untracked/ModBuilder/SpriteSoundFramework-main.
-- Retained the original mod GUID and DFU target version 1.1.1.
-- Listed the seven source files without listing the manifest itself as an asset.
-
-WHAT DID NOT CHANGE FROM 1.1 TO THIS 1.3.8 ENDPOINT
-
-- SpriteSoundConfig.cs, SpriteSoundIdentity.cs, SpriteSoundKeyResolver.cs and
-  SpriteSound_NPCFRPatch.cs have identical C# tokens to their ZIP originals.
-- Their configuration schema, key lookup order and compatibility hooks are
-  inherited features, not newly added by these patches.
-- The manager's retained change is its audio configuration log. The temporary
-  duplicate-key helper was removed. Global musician state still exists here.
-- Local musician ensembles, the dedicated SSF log files, log rotation and the
-  Mod Options logging checkbox belong to later development, described separately.
-
-VERIFICATION AND LIMITS
-
-Compared all seven ZIP source files, twelve backup text files, and seven endpoint
-source files. C# token checks distinguished code from comments/spacing. All endpoint
-and backup files parsed without syntax errors; this is not compilation or gameplay
-certification. The unreachable intermediate block is a logic/control-flow issue
-and can exist in syntactically valid source.
-
-The endpoint matches both archived tested baselines byte-for-byte. No source,
-backup, installed mod or historical archive was edited for this review. Evidence
-hashes and snapshot inventories are supplied in EARLY-HISTORY-EVIDENCE.json.
-Use this history together with CHANGELOG.txt for the later path through 1.4.1.
+# Changelog
+
+Notable changes to Sprite Sound Framework and Reverberated follow [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/). This project uses the maintainer's version labels, including parallel editions. It has no documented strict Semantic Versioning policy. The 1.4.3 date records release finalization. Earlier release dates are unknown.
+
+[Unreleased](#unreleased) · [1.4.3](#143---2026-12-19) · [1.4.2](#142) · [1.4.1](#141) · [1.4.0](#140) · [1.3.9-DEBUG](#139-debug) · [1.3.8-DEBUG](#138-debug) · [1.3.8-RELEASE](#138-release) · [1.3.8](#138) · [Earlier work](#earlier-work) · [1.1](#11)
+
+See the [history audit](History/README.md) for reconstructed changes, test records and version uncertainties.
+
+## Unreleased
+
+## 1.4.3 - 2026-12-19
+
+[Barum’s gameplay test](ValidationRecords/Barum-1.4.3.md) · [Source comparison](History/1.4.2-to-1.4.3.diff) · [Test status](VALIDATION.txt)
+
+### Added
+
+- Startup diagnostics identify the Harmony library used by SSF and the provider, distinguish separate copies with identical names and report the binding decision.
+- Added regression tests for shared and mismatched bindings, provider loss, partial installation, hook ownership and startup with two real Harmony libraries on desktop test objects.
+
+### Changed
+
+- Startup checks the same enabled provider and component after both waits and verifies each SSF hook before scanning for sprites.
+- Moved build output to the versioned Unity project folder under Assets/Game/Mods. The Windows, macOS and Linux64 packages use the same SSF code and rely on Daggerfall.Harmony for the library.
+- Updated the build, validation, troubleshooting and comparison guides. Consolidated the version history and synchronized the Nexus export.
+
+### Fixed
+
+- An extra Harmony copy alone no longer blocks startup when SSF and Daggerfall.Harmony actually share the supported 2.4.2.0 type and assembly. SSF warns once and proceeds to hook checks. Sprite sounds returned in Barum’s test with Better Town Performance enabled and both 2.4.2.0 and 2.2.2.0 loaded.
+- SSF rejects ambiguous enabled providers and removes its own hooks if the provider disappears during verification.
+- Corrected the manifest description, test paths and examples to match Mods/Logs/SSF/ssf.log and Mods/Logs/SSF/ssf-prev.log.
+
+## 1.4.2
+
+Release date unknown.
+
+### Added
+
+- Required daggerfall.harmony.dfmod ahead of Reverberated, with provider 2.4.2.2 or later and library 2.4.2.0.
+- Reported missing or disabled providers, incorrect load order, version and assembly conflicts, individual hooks and startup results.
+- Added build tooling, dependency migration tests with real Harmony, a package audit and a migration guide.
+
+### Changed
+
+- Used direct Harmony calls. Waited for provider startup cleanup, installed hooks, then verified ownership on the next frame before discovery. This version required exactly one loaded Harmony library.
+- Kept vanilla identity cleanup mandatory and Flat Replacer optional. Warned on unsupported replacement signatures, guarded duplicate startup and limited rollback and shutdown to SSF's own patches.
+- Moved the final build's two logs to Mods/Logs/SSF/ssf.log and Mods/Logs/SSF/ssf-prev.log. Updated the checkbox tooltip. Playback and musician configuration stayed the same.
+
+### Removed
+
+- Removed the loose DLL loader and reflective selection of Harmony patch overloads. The provider now supplies the library.
+
+## 1.4.1
+
+Release date unknown.
+
+### Changed
+
+- Expanded comments across nine source files and added a source guide, original-file hashes and method comparison. Documented limitations in frame-trigger pause handling and the unresolved Tavern timing observation.
+- Corrected attribution for inherited global music synchronization and clip assignment. Recorded the development sequence and corrected the manifest version.
+
+### Fixed
+
+- Resuming logging in the same game now writes a resume header and keeps the earlier messages together.
+
+## 1.4.0
+
+Release date unknown.
+
+### Added
+
+- Added the saved Enable Mod Logging checkbox under Options, off by default, with a tooltip, settings file and live callback.
+
+### Changed
+
+- Reunited debug and release features in one build. Changing logging leaves playback and musician groups running.
+- Rotated logs only on the first activation per game. Later activations append. Disabled intervals close the writer and skip samples, while fully disabled sessions leave both files alone.
+- Kept operational warnings and errors in Unity when logging is off. Turning off logging also stops routine diagnostic fallback after a file error.
+
+## 1.3.9-DEBUG
+
+Release date unknown.
+
+### Added
+
+- Added musicianSyncGroup and musicianGroupRadius, defaulting to automatic grouping within 12 world units. Groups share a scene and label, and every pair must fit the smaller radius.
+- Added ensemble diagnostics, a musician asset audit and simulated playback tests.
+
+### Changed
+
+- Replaced the global music timeline with local ensembles. Choose only shared, case-sensitive song suffixes. Groups with no playable common track stay silent and report why.
+- Load parts before a common audio-clock start, reject differences over 100 milliseconds, keep pitch fixed and disable Doppler. Coordinate track changes and avoid immediate repeats when possible.
+- Preserve the shared cursor during pause and let returning musicians rejoin it. Regroup as membership changes and cancel obsolete loads and scheduled starts on transitions.
+
+### Fixed
+
+- Isolated musician song choices from ordinary random sounds and animation-frame triggers.
+- Bounded loading time, skipped unusable songs and recovered unexpectedly stopped parts without restarting the entire group.
+
+## 1.3.8-DEBUG
+
+Parallel edition of 1.3.8. Release date unknown.
+
+### Added
+
+- Preserved the tested playback, identity and compatibility hooks in a developer package with detailed troubleshooting comments and build notes.
+- Added a dedicated logger with immediate writes, orderly shutdown, competing-writer protection and Unity fallback.
+
+### Changed
+
+- Replaced timestamped application-data logs with current and previous files beside the mod. Left older files untouched.
+
+## 1.3.8-RELEASE
+
+Parallel edition of 1.3.8. Release date unknown.
+
+### Changed
+
+- Packaged the same playback fixes, identity and hooks with general maintenance comments, build instructions and validation notes. Kept operational messages in Unity.
+
+### Removed
+
+- Removed detailed playback telemetry and temporary diagnostic sampling from this edition.
+
+## 1.3.8
+
+Preserved tested baseline. Release date unknown.
+
+### Added
+
+- Gave SSF its own child audio source and filter. For 201-series animals, suspend native random playback when a replacement is ready, restore prior states on release and clean up owned audio on destruction.
+- Traced animal starts, stops, pause reasons, cursor, voice state, gain and native suppression.
+
+### Changed
+
+- Applied DFU's sound-volume setting to initial and ongoing gain. Updated the patch title, credits, description, version and seven-file build paths while retaining the original GUID and DFU target.
+
+### Removed
+
+- Retired the temporary duplicate-key helper and instance-based loop offsets. New loops start at zero and retain recorded silence.
+
+### Fixed
+
+- Blocked loop starts and range resumes during pause, including loads completed while paused. Pausing no longer advances the active playlist by itself.
+- Restored clip assignment for random and musician playlists after an intermediate regression. Original 1.1 already assigned the clips.
+- Rechecked playback generation, activity and range around frame-triggered loads. The loop-specific post-load pause wait still does not apply to one-shots.
+
+## Earlier work
+
+Reconstructed between 1.1 and 1.3.8 from [development snapshots](History/Early-development.txt). No individual release numbers or dates are established.
+
+### Added
+
+- Added voice-state changes, device limits and sample-rate diagnostics in the editor and then in player builds.
+- Tried an instance-based offset for duplicate loops. The experiment ended by 1.3.8.
+
+### Changed
+
+- Introduced a single active playlist, delayed range checks after activation, reacquired missing player references and stopped work when disabled.
+- Distinguished game pauses from distance suspension. Established loops could resume at their prior position. Added a two-unit exit margin near the hearing boundary.
+- Aligned the main and secondary range calculations after testing different logarithmic limits. Added a smooth outer fade for logarithmic sounds and gave nearby sounds higher priority.
+
+### Fixed
+
+- Kept routine scans and repeated same-key initialization from restarting playback. Reinitialized pooled sprites when their key changed.
+- Tracked the active coroutine and invalidated stale loads and cleanup with a playback generation number. Covered paused sources during hard stops.
+- Filtered triggers, billboards and emitter colliders out of obstruction checks.
+- Restored a playlist branch that had become unreachable in an intermediate snapshot. The separate missing clip assignment was fixed by 1.3.8.
+
+## 1.1
+
+Original release. Release date unknown.
+
+### Added
+
+- Added positional WAV playback and per-sprite JSON under StreamingAssets/Sound/SpriteSounds, with volume, distance, attenuation, loops, random variants and animation-frame triggers.
+- Indexed and cached clips and settings. Looked up sound keys using saved identities, texture names and vanilla archive and record numbers.
+- Discovered sprites at startup, during transitions and in periodic scans. Included NPC Flat Replacer hooks.
+- Added global musician song and timing coordination, game pause forwarding and obstruction-based muffling.

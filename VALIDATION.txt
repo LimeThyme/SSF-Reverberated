@@ -1,26 +1,42 @@
-SSF REVERBERATED 1.4.2 CANDIDATE - 2026-10-20
+Sprite Sound Framework - Reverberated 1.4.3
+Release finalized 2026-12-19
 
-PASS full 10-file source compilation with installed Unity 2019.4.41f2/DFU assemblies
-     and Lib.Harmony 2.4.2 net472 (assembly version 2.4.2.0).
-PASS included Build-Candidate.ps1 compiled and generated SSF-only staging assets.
-PASS 16 migration checks without NPCFR + 16 with compatible NPCFR stand-in.
-     These execute real Harmony patches under Unity Mono; Unity/DFU are stand-ins.
-PASS 19 existing conductor tests (simulated audio device).
-PASS 2 schema checks using actual DFU serializer/types: manifest and logging toggle.
-PASS seven unchanged source files compared byte-for-byte with packaged 1.4.1.
-PASS provider source hashes matched the pinned upstream commit in evidence JSON.
+GAMEPLAY  PASS  Barum’s Better Town Performance test on 2026-12-14
+SSF and Daggerfall.Harmony 2.4.2.2 shared the same 0Harmony 2.4.2.0 type and assembly. A distinct 2.2.2.0 assembly was also loaded. One expected warning, no SSF errors, both vanilla and Flat Replacer hooks retained, 296 sounds and 222 configurations indexed. The recording confirms audible blacksmith ambience. The clangs may play independently of the hammer animation.
 
-ValidationRecords contains text output; runtime test executables/reference DLLs
-and BuildOutput are excluded from the source ZIP. Source hashes cover all ten files.
-Run validate_package.py with the original packaged 1.4.1 ZIP for a read-only audit.
+See ValidationRecords/Barum-1.4.3.md for the comparison and evidence. The reused Player.log cannot establish the exact platform or build. BTP’s individual optimizations were not measured. These findings cover the reported session.
 
-NOT PERFORMED:
-- No Unity Play Mode or installed-game run for this candidate.
-- No Mod Builder .dfmod platform bundles produced or tested.
-- No Windows/macOS/Linux speaker/audio timing certification.
-- No verification that the known Tavern timing observation is fixed.
+PACKAGING  PASS  Windows, OSX and Linux64
+The release uses the original 2026-12-14 Mod Builder outputs. Each bundle matches its build record, contains the expected 1.4.3 manifest, settings and one identical 54,272-byte SSF assembly, and excludes 0Harmony.dll. These are package checks for three targets. Gameplay was observed in the reported player session only. See ValidationRecords/Release-Builds.json and BUILD.md.
 
-The frame barrier follows the reviewed synchronous provider Start implementation.
-The unit tests exercise that ordering contract, not Unity's actual scheduler.
-Follow the manual test matrix in HARMONY-MIGRATION.md before releasing as tested.
-Installed game/project files, loose Harmony DLLs and the 1.4.1 ZIP were untouched.
+AUTOMATED TESTS  Rerun 2026-12-19
+All 22 individual result files in ValidationRecords agree with the rerun after standardizing encoding and line endings. No gameplay result is counted as an automated pass.
+
+Tested on Windows using Unity 2019.4.41f2 tools, DFU 1.1.1 project references, Unity Mono and desktop .NET Framework. See BUILD.md for commands and ValidationRecords/ for separate suite results. Clean workspace copies were used for the test runners.
+
+PASS  Full ten-file compilation in the original build. All ten release source hashes still match the Unity project. No Harmony DLL included. Metadata inspection confirmed a reference to 0Harmony 2.4.2.0 and the compiled CheckBinding method.
+PASS  Both real DFU serializer runs checked the dependency and saved toggle schema (4 checks).
+PASS  23 Harmony checks each in vanilla, supported Flat Replacer and unsupported-signature variants. Missing vanilla and partial-install variants added one check each (71 checks).
+PASS  8 isolated decision tests used controlled types and assembly lists, including reversed order, equal names, mismatched types, unsupported names and old versions.
+PASS  2 desktop CLR probes saw both real versions as different assembly objects and executed real Harmony postfixes against stand-in billboard methods. Repeated initialization emitted only one extra-copy warning per run.
+SKIP  2 Unity Mono probes. Both loads resolved to the same assembly. Nothing in these two runs demonstrates coexistence.
+PASS  19 musician checks, 10 Windows filesystem checks, 13 logging toggle checks.
+Total 127 passing test observations across variants and 2 skipped dual-library probes. The count excludes compilation, package inspection and optional asset audit.
+
+The desktop probes used a stand-in provider and game objects. The older DLL was loaded as a second library. They did not execute BTP's code, exercise two active patch engines, reproduce Unity frame scheduling or test audio. The in-game result above independently covers the shared binding and playback. RETEST.md provides a repeatable matrix for future regressions.
+
+Additional read-only musician audit: no enabled musician JSONs were detected in the two local top-level SpriteSounds folders. The example keys 182_37 and 182_50 were absent from the release folder. The tool passed a synthetic shared-song fixture with two one-second parts. No claim about an installed band's musical alignment follows from this.
+
+Reference SHA-256 values
+Compile reference 2.4.2.0     7b9e756306fa3d7620e02a857c8927a6ab04973f9bd8a77d3866700a6deac55c
+Legacy test DLL 2.2.2.0       d04ec5b2590dd1bbb57f0f11dc417b1a5bebbb36b1f97006d35f2d87c3a2a69f
+Alternate script DLL asset   2759d98f2b560a25b5fa0f4239a4c56817256f1fc5b9e38923b240841c544c86
+
+Mod Builder embedded assembly  58680690f1e07e99dd5b39fb32d3baa037757136fcef7c14f659b57ab9cc2718
+
+The alternate script DLL was used for earlier compile validation. Only the Mod Builder assembly is in the player bundles.
+
+Source and package checks
+The verified project 1.4.2 source and original 1.1 hashes are recorded in baseline.json. Eight production source files are unchanged. The two changed files and all current sources are covered by source-hashes.json. Rebuilds may have a different DLL hash. Run the validator on the exact tree and ZIP under review.
+
+PASS Both unified diffs were applied to independent LF-normalized copies with git apply --no-index. Each reconstructed all ten release source files exactly after line-ending normalization, including the original files without final newlines.
