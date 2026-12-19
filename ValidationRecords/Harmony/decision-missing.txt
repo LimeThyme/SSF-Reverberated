@@ -1,0 +1,1 @@
+PASS controlled binding missing [SpriteSound][Harmony] binding=rejected HarmonyRef or its base type is missing. Check the Daggerfall.Harmony package. ssf=#1 providerBase=missing sameType=False sameAssembly=False assemblies=#1 0Harmony, Version=2.4.2.0, Culture=neutral, PublicKeyToken=null | #2 0Harmony, Version=2.2.2.0, Culture=neutral, PublicKeyToken=null

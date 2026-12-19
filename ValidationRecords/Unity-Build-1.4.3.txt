@@ -1,0 +1,16 @@
+SSF-R 1.4.3 release | Unity Mod Builder verification | 2026-12-14
+
+The Unity project now contains the ten SSF C# files under Source. This is the source-based Mod Builder workflow. The previous source package's three-asset build script is a separate workflow and should not be used to overwrite this edited project manifest.
+
+The 1.4.2 developer test output had supplied an incidental reference to 0Harmony. Removing it left Neat Freaks 0.1.7 and SSF-R 1.4.3 without the types needed during compilation. The pasted log shows the missing types at InventoryPatch.cs lines 3 and 14 and SpriteSound_NPCFRPatch.cs lines 12 and 19. The old reference disappears in the project changes near log lines 1997-2003.
+
+The build project now uses Assets/Game/Mods/SharedBuildReferences/0Harmony.dll, version 2.4.2.0, SHA-256 7b9e756306fa3d7620e02a857c8927a6ab04973f9bd8a77d3866700a6deac55c. Keep it separate from each mod's Files list. It can affect Editor Play Mode and full game builds. Test the standalone mod in a clean DFU installation with the required Daggerfall.Harmony provider. Do not distribute the build reference or the entire Unity project as a player package.
+
+Rebuilt via the open DFU Mod Builder using the existing 1.4.3 manifest, Precompiled enabled and LZ4. Output is under Assets/Game/Mods/SSF-Reverberated-1.4.3/Builds. All ten sources matched the 1.4.3 release hashes. The manifest remained byte-identical. Each .dfmod contains exactly the intended manifest, settings and one freshly compiled SSF assembly. Verified the 1.4.3 binding check and the 0Harmony 2.4.2.0 reference. No bundled Harmony DLL. No further compilation errors or exceptions appeared in this build.
+
+SHA-256 for sprite sound framework - reverberated.dfmod
+StandaloneWindows   6c9c67326b72e0c63466d1ba42dfa7637c20e58dc0f9b4b65ade94f2b17bb30c
+StandaloneOSX       42b8c84841313207eb98511e7eff5d50699a12215c64add4d54ce9f8d6703bfb
+StandaloneLinux64   baf424fb072ac744fc2cac99b16e65df7d02a2c1dec19decba7e6b62b108851b
+
+The editor reported an Addressables directory cleanup exception before the retry. It did not recur during this build. DFU targets Unity 2019.4.40f1 and warns about this editor's 2019.4.41f2 version. The bundle hashes above were rechecked on 2026-12-19. The separate in-game test passed with Better Town Performance enabled. See Barum-1.4.3.md for scope. No per-platform gameplay certification is implied.

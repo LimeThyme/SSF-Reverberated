@@ -1,0 +1,25 @@
+{
+  "version": "1.4.3",
+  "finalized": "2026-12-19",
+  "file": "sprite sound framework - reverberated.dfmod",
+  "builds": {
+    "StandaloneLinux64": {
+      "bytes": 33535,
+      "sha256": "baf424fb072ac744fc2cac99b16e65df7d02a2c1dec19decba7e6b62b108851b",
+      "assemblyBytes": 54272,
+      "assemblySHA256": "58680690f1e07e99dd5b39fb32d3baa037757136fcef7c14f659b57ab9cc2718"
+    },
+    "StandaloneOSX": {
+      "bytes": 33533,
+      "sha256": "42b8c84841313207eb98511e7eff5d50699a12215c64add4d54ce9f8d6703bfb",
+      "assemblyBytes": 54272,
+      "assemblySHA256": "58680690f1e07e99dd5b39fb32d3baa037757136fcef7c14f659b57ab9cc2718"
+    },
+    "StandaloneWindows": {
+      "bytes": 33535,
+      "sha256": "6c9c67326b72e0c63466d1ba42dfa7637c20e58dc0f9b4b65ade94f2b17bb30c",
+      "assemblyBytes": 54272,
+      "assemblySHA256": "58680690f1e07e99dd5b39fb32d3baa037757136fcef7c14f659b57ab9cc2718"
+    }
+  }
+}

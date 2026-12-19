@@ -1,0 +1,1 @@
+PASS controlled binding extra [SpriteSound][Harmony] binding=accepted extras=1 ssf=#1 providerBase=#1 sameType=True sameAssembly=True assemblies=#1 0Harmony, Version=2.4.2.0, Culture=neutral, PublicKeyToken=null | #2 0Harmony, Version=2.2.2.0, Culture=neutral, PublicKeyToken=null Shared binding verified. Continuing to hook checks.

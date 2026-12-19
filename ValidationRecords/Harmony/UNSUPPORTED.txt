@@ -1,0 +1,24 @@
+PASS duplicate enabled dependency rejected
+PASS invalid provider version rejected
+PASS provider lost after patching rolls back
+PASS provider replaced after patching rolls back
+PASS provider reference resolution failure rejected
+PASS single binding has no extra warning
+PASS missing dependency produces error without discovery
+PASS disabled dependency rejected
+PASS wrong load order rejected
+PASS old provider version rejected
+PASS missing provider type rejected
+PASS disabled provider rejected
+PASS duplicate provider rejected
+PASS provider lost during barrier rejected
+PASS library provider mismatch rejected
+PASS cleanup precedes installation; hooks survive before discovery
+PASS real vanilla postfix clears replacement identity
+PASS unexpected NPCFR signature warns without blocking vanilla
+PASS duplicate patch init keeps one owned postfix
+PASS shutdown preserves another owner's real patch
+PASS owner alone cannot satisfy expected postfix
+PASS late hook removal blocks discovery
+PASS destroy clears session and permits next boot
+23 migration checks passed using real Harmony 2.4.2.0

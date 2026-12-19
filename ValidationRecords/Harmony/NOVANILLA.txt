@@ -1,0 +1,2 @@
+PASS required target or partial install failure prevents discovery and rolls back
+1 migration checks passed using real Harmony 2.4.2.0

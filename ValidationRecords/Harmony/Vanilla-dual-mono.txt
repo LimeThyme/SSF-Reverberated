@@ -1,0 +1,2 @@
+Inventory: 0Harmony, Version=2.4.2.0, Culture=neutral, PublicKeyToken=null
+SKIP runtime unified the two loads. Coexistence untested here.

@@ -1,0 +1,11 @@
+PASS Creates log under supplied mod directory
+PASS Immediate flush, Unicode, literal braces and severity
+PASS Duplicate initialization does not rotate
+PASS Quit closes and ends session
+PASS Second run preserves exact first run
+PASS Third run keeps only current and immediately previous
+PASS Locked current file falls back without rotating previous
+PASS Failed backup leaves current run intact
+PASS Missing mod path falls back once without guessing directory
+PASS Failure cases preserve both saved logs
+10 filesystem checks passed; no gameplay simulated.

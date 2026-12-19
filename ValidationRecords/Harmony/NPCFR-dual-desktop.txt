@@ -1,0 +1,2 @@
+Inventory: 0Harmony, Version=2.4.2.0, Culture=neutral, PublicKeyToken=null | 0Harmony, Version=2.2.2.0, Culture=neutral, PublicKeyToken=null
+PASS two distinct real libraries, real SSF hooks on stand-in targets and one warning

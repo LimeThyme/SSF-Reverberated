@@ -1,24 +1,23 @@
 {
     "ModTitle": "Sprite Sound Framework - Reverberated",
-    "ModVersion": "1.4.2",
+    "ModVersion": "1.4.3",
     "ModAuthor": "Codex, MasterRoshieHehe, Clerical Error",
     "ContactInfo": "https://discord.gg/NCrDfzSMpz",
     "DFUnity_Version": "1.1.1",
-    "ModDescription": "DISCLAIMER: Generative AI was used to create/patch this mod. Adds configurable sounds to sprites, stabilizes animal playback, respects DFU\u2019s sound-volume setting, and improves sound handling during pauses, movement, and scene changes. Nearby musicians play shared songs together and stay in sync. Now requires Daggerfall.Harmony, with updated documentation to help with future fixes and improvements. Optional logging can be enabled in Mod Options, keeping the two most recent logs under `Mods/SSF/Logs`.",
+    "ModDescription": "DISCLAIMER: Generative AI was used to create/patch this mod. Adds configurable sounds to sprites, stabilizes animal playback, respects DFU\u2019s sound-volume setting, and improves sound handling during pauses, movement, and scene changes. Nearby musicians play shared songs together and stay in sync. Requires Daggerfall.Harmony before this mod. Checks that both share the supported Harmony library, even when other copies are present. Optional logging keeps the two latest logs under Mods/Logs/SSF.",
     "GUID": "3ae1e0cc-55a4-48b6-82e0-b4a97b217094",
     "Files": [
-        "Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/SpriteSoundConfig.cs",
-        "Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/SpriteSoundIdentity.cs",
-        "Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/SpriteSound_DFUIntegration.cs",
-        "Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/SpriteSound_NPCFRPatch.cs",
-        "Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/SpriteSoundKeyResolver.cs",
-        "Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/SpriteSoundManager.cs",
-        "Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/SpriteSoundEmitter.cs",
-        "Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/SpriteSoundLog.cs",
-        "Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/SpriteSoundEnsembles.cs",
-        "Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/modsettings.json",
-        "Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/SpriteSoundHarmonyBootstrap.cs",
-        "Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/SpriteSoundFramework.dfmod.json"
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/SpriteSoundConfig.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/SpriteSoundIdentity.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/SpriteSound_DFUIntegration.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/SpriteSound_NPCFRPatch.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/SpriteSoundKeyResolver.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/SpriteSoundManager.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/SpriteSoundEmitter.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/SpriteSoundLog.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/SpriteSoundEnsembles.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/modsettings.json",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/SpriteSoundHarmonyBootstrap.cs"
     ],
     "Dependencies": [
         {

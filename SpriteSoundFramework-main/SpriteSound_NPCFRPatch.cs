@@ -17,7 +17,59 @@ namespace SpriteSoundFramework
     {
         private const string HarmonyPatchId = "com.spritesound.npcfr_fix";
         private static Harmony harmonyInstance;
-        private static readonly List<MethodInfo> installedTargets = new List<MethodInfo>();
+        private static readonly Dictionary<MethodInfo, MethodInfo> installedTargets = new Dictionary<MethodInfo, MethodInfo>();
+
+        // Check what the runtime already bound. Two copies can print the same
+        // name and version yet own different types. A list position or file path
+        // cannot tell us whether our patches use the provider's copy.
+        internal static bool CheckBinding(Type ssf, Type providerBase, Assembly[] loaded)
+        {
+            const string tag = "[SpriteSound][Harmony] ";
+            Assembly library = ssf.Assembly;
+            Assembly provider = providerBase == null ? null : providerBase.Assembly;
+            bool sameType = ReferenceEquals(ssf, providerBase);
+            bool sameAssembly = ReferenceEquals(library, provider);
+            var name = library.GetName();
+
+            // Numbers are local to this startup. Reserve #1 for the SSF binding,
+            // then number distinct objects even if their full names are identical.
+            var copies = new List<Assembly> { library };
+            if (provider != null && !sameAssembly) copies.Add(provider);
+            foreach (Assembly item in loaded)
+                if (item.GetName().Name == "0Harmony" &&
+                    !copies.Any(other => ReferenceEquals(item, other)))
+                    copies.Add(item);
+
+            string providerId = provider == null ? "missing" : sameAssembly ? "#1" : "#2";
+            string details = "ssf=#1 providerBase=" + providerId +
+                " sameType=" + sameType + " sameAssembly=" + sameAssembly +
+                " assemblies=" + string.Join(" | ", copies.Select((a, i) =>
+                    "#" + (i + 1) + " " + a.FullName).ToArray());
+
+            string error = null;
+            if (provider == null)
+                error = "HarmonyRef or its base type is missing. Check the Daggerfall.Harmony package.";
+            else if (name.Name != "0Harmony" || name.Version != new Version(2, 4, 2, 0))
+                error = "SSF requires 0Harmony 2.4.2.0. Check the provider version and conflicting copies.";
+            else if (!sameType || !sameAssembly)
+                error = "Different Harmony bindings. Load one provider first and isolate competing mods.";
+
+            if (error != null)
+            {
+                SpriteSoundLog.Error(tag + "binding=rejected " + error + " " + details);
+                return false;
+            }
+
+            SpriteSoundLog.Info(tag + "library=" + library.FullName);
+            string decision = tag + "binding=accepted extras=" + (copies.Count - 1) + " " + details;
+            // Called once before patching. A warning is useful even with file
+            // logging off. Success still depends on the two hook checks below.
+            if (copies.Count > 1)
+                SpriteSoundLog.Warning(decision + " Shared binding verified. Continuing to hook checks.");
+            else
+                SpriteSoundLog.Info(decision);
+            return true;
+        }
 
         // NoInlining keeps Harmony binding out of the dependency-free bootstrap's
         // early checks. No file lookup, Assembly.LoadFrom, or loose-DLL fallback is
@@ -28,20 +80,10 @@ namespace SpriteSoundFramework
             if (harmonyInstance != null) return VerifyInstalled();
             try
             {
-                Assembly library = typeof(Harmony).Assembly;
                 Type providerRef = dependency.GetCompiledType("Daggerfall.Harmony.HarmonyRef");
-                var libraries = AppDomain.CurrentDomain.GetAssemblies()
-                    .Where(a => a.GetName().Name == "0Harmony").ToArray();
-                if (providerRef == null || providerRef.BaseType != typeof(Harmony) ||
-                    libraries.Length != 1 || libraries[0] != library ||
-                    library.GetName().Version != new Version(2, 4, 2, 0))
-                {
-                    SpriteSoundLog.Error("[SpriteSound][Harmony] Unsupported or conflicting library. " +
-                        "Expected one 0Harmony 2.4.2.0 shared with Daggerfall.Harmony; found " +
-                        string.Join("; ", libraries.Select(a => a.FullName).ToArray()));
+                if (!CheckBinding(typeof(Harmony), providerRef == null ? null : providerRef.BaseType,
+                    AppDomain.CurrentDomain.GetAssemblies()))
                     return false;
-                }
-                SpriteSoundLog.Info("[SpriteSound][Harmony] library=" + library.FullName);
                 harmonyInstance = new Harmony(HarmonyPatchId);
 
                 // Vanilla cleanup is essential: it prevents a pooled billboard
@@ -63,15 +105,18 @@ namespace SpriteSoundFramework
                         typeof(string), typeof(Vector2), typeof(Texture2D[]),
                         typeof(int), typeof(int), typeof(bool) });
                     if (target == null)
-                        SpriteSoundLog.Warning("[SpriteSound][Harmony] NPCFR=unsupported-signature; replacement identity hook unavailable.");
+                        SpriteSoundLog.Warning("[SpriteSound][Harmony] NPCFR=unsupported-signature; replacement identity hook unavailable. Check Flat Replacer version.");
                     else
                         PatchTarget(target, nameof(Postfix_SetMaterial_NPCFR));
                 }
-                return VerifyInstalled();
+                if (VerifyInstalled()) return true;
+                SpriteSoundLog.Error("[SpriteSound][Harmony] Expected SSF postfix missing. Check competing patches.");
+                Shutdown();
+                return false;
             }
             catch (Exception ex)
             {
-                SpriteSoundLog.Error("[SpriteSound][Harmony] Installation failed: " + ex);
+                SpriteSoundLog.Error("[SpriteSound][Harmony] Installation failed. Check the target signature and mod versions. " + ex);
                 Shutdown();
                 return false;
             }
@@ -81,7 +126,7 @@ namespace SpriteSoundFramework
         {
             MethodInfo postfix = typeof(SpriteSound_NPCFRPatch).GetMethod(postfixName);
             harmonyInstance.Patch(target, postfix: new HarmonyMethod(postfix));
-            installedTargets.Add(target);
+            installedTargets.Add(target, postfix);
             SpriteSoundLog.Info("[SpriteSound][Harmony] patched=" + target.DeclaringType.FullName + "." + target.Name);
         }
 
@@ -92,11 +137,11 @@ namespace SpriteSoundFramework
         public static bool VerifyInstalled()
         {
             if (harmonyInstance == null || installedTargets.Count == 0) return false;
-            foreach (MethodInfo target in installedTargets)
+            foreach (var target in installedTargets)
             {
-                var info = Harmony.GetPatchInfo(target);
+                var info = Harmony.GetPatchInfo(target.Key);
                 if (info == null || !info.Postfixes.Any(p => p.owner == HarmonyPatchId &&
-                    p.PatchMethod.DeclaringType == typeof(SpriteSound_NPCFRPatch)))
+                    p.PatchMethod == target.Value))
                     return false;
             }
             return true;
@@ -107,9 +152,15 @@ namespace SpriteSoundFramework
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static void Shutdown()
         {
-            if (harmonyInstance != null) harmonyInstance.UnpatchAll(HarmonyPatchId);
-            installedTargets.Clear();
-            harmonyInstance = null;
+            try
+            {
+                if (harmonyInstance != null) harmonyInstance.UnpatchAll(HarmonyPatchId);
+            }
+            finally
+            {
+                installedTargets.Clear();
+                harmonyInstance = null;
+            }
         }
 
         // Search loaded assemblies for a named runtime type.

@@ -1,0 +1,1 @@
+PASS controlled binding type [SpriteSound][Harmony] binding=rejected Different Harmony bindings. Load one provider first and isolate competing mods. ssf=#1 providerBase=#1 sameType=False sameAssembly=True assemblies=#1 0Harmony, Version=2.4.2.0, Culture=neutral, PublicKeyToken=null | #2 0Harmony, Version=2.2.2.0, Culture=neutral, PublicKeyToken=null

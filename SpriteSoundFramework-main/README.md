@@ -1,10 +1,11 @@
-# Reverberated 1.4.2 Source
+# Sprite Sound Framework - Reverberated 1.4.3 source
 
-Read the package-level README.md and HARMONY-MIGRATION.md before building.
-This version requires daggerfall.harmony.dfmod and an explicit build-time Harmony
-reference. Use DeveloperTests/Build-Candidate.ps1 to generate the staging manifest;
-do not copy a loose Harmony DLL into the release or reuse the old build instructions.
+These ten C# files build one SSF assembly. The release keeps the code tested by Barum. With Better Town Performance enabled, SSF shared 0Harmony 2.4.2.0 with Daggerfall.Harmony while 2.2.2.0 was also loaded. Both hooks survived startup and the blacksmith sounds returned.
 
-SOURCE-CHANGES.md describes the current delta. SOURCE-CHANGES-1.4.1.md preserves
-the earlier comparison against original SSF. The audio and ensemble files retain
-their 1.4.1 executable behavior; the migration affects startup and identity hooks.
+## Building
+
+Use the full source package for BUILD.md, validation records, tests and the project manifest template. The release builds use the ten C# files in the Unity mod’s Source folder with Precompiled enabled. Keep the Harmony build reference outside the mod. At runtime, enable Daggerfall.Harmony 2.4.2.2 or later before SSF. The shared library must be 2.4.2.0.
+
+The source inventory and the Unity project manifest have different file paths. Follow BUILD.md for the matching layout. Players only need the .dfmod for their DFU executable, the provider and a sound pack.
+
+Read the [change guide](SOURCE-CHANGES.md) and [original comparison](ORIGINAL-METHOD-COMPARISON.txt). Keep the [license](LICENSE) and credits when redistributing.

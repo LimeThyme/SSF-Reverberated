@@ -1,0 +1,14 @@
+PASS Off default creates no directory and no routine Unity messages
+PASS Enable opens and writes immediately
+PASS Disabled interval does not write
+PASS Disable closes file handle
+PASS Exactly one session header; re-enable says resumed
+PASS Re-enable appends without rotating
+PASS Repeated setting application is idempotent
+PASS Teardown cannot be re-enabled
+PASS Entire disabled run preserves old logs
+PASS Next enabled run rotates exactly once
+PASS Disabled diagnostics preserve only operational warnings/errors in Unity
+PASS Enabled failure still falls back
+PASS Disabling also stops fallback diagnostics
+13 toggle checks passed.
