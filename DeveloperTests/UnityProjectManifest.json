@@ -1,0 +1,30 @@
+{
+    "ModTitle": "Sprite Sound Framework - Reverberated",
+    "ModVersion": "1.4.3",
+    "ModAuthor": "Codex, MasterRoshieHehe, Clerical Error",
+    "ContactInfo": "https://discord.gg/NCrDfzSMpz",
+    "DFUnity_Version": "1.1.1",
+    "ModDescription": "DISCLAIMER: Generative AI was used to create/patch this mod. Adds configurable sounds to sprites, stabilizes animal playback, respects DFU\u2019s sound-volume setting, and improves sound handling during pauses, movement, and scene changes. Nearby musicians play shared songs together and stay in sync. Requires Daggerfall.Harmony before this mod. Checks that both share the supported Harmony library, even when other copies are present. Optional logging keeps the two latest logs under Mods/Logs/SSF.",
+    "GUID": "3ae1e0cc-55a4-48b6-82e0-b4a97b217094",
+    "Files": [
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/Source/SpriteSound_DFUIntegration.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/Source/SpriteSoundLog.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/Source/SpriteSoundConfig.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/Source/SpriteSound_NPCFRPatch.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/Source/SpriteSoundKeyResolver.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/Source/SpriteSoundIdentity.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/Source/SpriteSoundEnsembles.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/Source/SpriteSoundEmitter.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/Source/SpriteSoundHarmonyBootstrap.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/Source/SpriteSoundManager.cs",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework.dfmod.json",
+        "Assets/Game/Mods/SSF-Reverberated-1.4.3/modsettings.json"
+    ],
+    "Dependencies": [
+        {
+            "Name": "daggerfall.harmony",
+            "IsOptional": false,
+            "IsPeer": false
+        }
+    ]
+}

@@ -26,13 +26,29 @@ namespace UnityEngine {
 }
 namespace DaggerfallWorkshop {
  public class DaggerfallBillboard:UnityEngine.MonoBehaviour {
-  [MethodImpl(MethodImplOptions.NoInlining)] public void SetMaterial(int a,int b,int c) {Ticks++;}
+  [MethodImpl(MethodImplOptions.NoInlining)] public void SetMaterial(int a,int b,int c
+#if NOVANILLA
+ ,int d=0
+#endif
+ ) {Ticks++;}
   public int Ticks;
  }
 }
-#if NPCFR
+#if NPCFR || UNSUPPORTED || PARTIAL
 namespace FlatReplacer {public class ReplacementBillboard:UnityEngine.MonoBehaviour {
- [MethodImpl(MethodImplOptions.NoInlining)] public void SetMaterial(string namePrefix,UnityEngine.Vector2 v,UnityEngine.Texture2D[] t,int a,int b,bool c){} }
+ [MethodImpl(MethodImplOptions.NoInlining)] public void SetMaterial(string
+#if PARTIAL
+ wrongParameterName,
+#else
+ namePrefix,
+#endif
+ UnityEngine.Vector2 v,UnityEngine.Texture2D[] t,int a,int b,
+#if UNSUPPORTED
+ int c)
+#else
+ bool c)
+#endif
+ {} }
 }
 #endif
 namespace DaggerfallWorkshop.Game.Utility.ModSupport {
@@ -46,12 +62,12 @@ class ProviderRef:Harmony {public ProviderRef():base("test.provider"){} }
 namespace SpriteSoundFramework {
  public class SpriteSoundIdentity:UnityEngine.MonoBehaviour {public string SoundKey;}
  public class SpriteSoundHook:UnityEngine.MonoBehaviour {}
- public static class SpriteSoundLog {public static List<string> Messages=new List<string>();public static void Info(string x){Messages.Add(x);}public static void Warning(string x){Messages.Add(x);}public static void Error(string x){Messages.Add(x);}public static void EndSession(){}}
+ public static class SpriteSoundLog {public static List<string> Messages=new List<string>();public static void Info(string x){Messages.Add(x);}public static void Warning(string x){Messages.Add(x);Warnings.Add(x);} public static List<string> Warnings=new List<string>();public static void Error(string x){Messages.Add(x);}public static void EndSession(){}}
 }
 class HarmonyMigrationTests {
  static int passed; static Mod owner,dependency; static Provider provider;static SpriteSoundHarmonyBootstrap boot;
  static void Check(bool value,string message){if(!value)throw new Exception(message);}
- static IEnumerator Setup(){SpriteSound_NPCFRPatch.Shutdown();UnityEngine.Object.Objects.Clear();SpriteSoundLog.Messages.Clear();
+ static IEnumerator Setup(){SpriteSound_NPCFRPatch.Shutdown();UnityEngine.Object.Objects.Clear();SpriteSoundLog.Messages.Clear();SpriteSoundLog.Warnings.Clear();
   owner=new Mod{FileName="ssf",LoadPriority=1};dependency=new Mod{FileName="daggerfall.harmony",LoadPriority=0};
   ModManager.Instance.Mods=new[]{dependency,owner};provider=new UnityEngine.GameObject().AddComponent<Provider>();
   boot=new UnityEngine.GameObject().AddComponent<SpriteSoundHarmonyBootstrap>();boot.Configure(owner);return boot.Start();}
@@ -59,7 +75,99 @@ class HarmonyMigrationTests {
  static bool Hook(){return boot.gameObject.GetComponent<SpriteSoundHook>()!=null;}
  static void Rejected(IEnumerator r){Check(!r.MoveNext(),"unexpected startup yield");Check(!owner.IsReady&&!Hook(),"discovery ran on failure");Check(SpriteSoundLog.Messages.Any(x=>x.Contains("startup failed")),"missing failure notice");}
  public static void OtherPostfix(){}
- static void Main(){
+  // These controlled inputs exercise the production check without relying on
+ // a loader to preserve two versions. One scenario runs per process.
+ static Type StandIn(string version, string name="0Harmony") {
+     var id = new AssemblyName(name) { Version = new Version(version) };
+     var builder = AppDomain.CurrentDomain.DefineDynamicAssembly(id, System.Reflection.Emit.AssemblyBuilderAccess.Run);
+     return builder.DefineDynamicModule("Fixture").DefineType("HarmonyLib.Harmony",
+         TypeAttributes.Public).CreateType();
+ }
+ static void Decision(string scenario) {
+     var correct = typeof(Harmony);
+     var other = StandIn(scenario=="same" || scenario=="split" || scenario=="badname"
+         ? "2.4.2.0" : "2.2.2.0", scenario=="badname" ? "Other" : "0Harmony");
+     Check(!ReferenceEquals(correct.Assembly,other.Assembly),"fixture unified");
+     var inventory = new[]{correct.Assembly,other.Assembly};
+     bool reversed=scenario=="reverse";
+     if(reversed)Array.Reverse(inventory);
+     bool wrong=scenario=="old" || scenario=="badname";
+     bool reject=wrong || scenario=="split" || scenario=="missing" || scenario=="type";
+     bool ok=SpriteSound_NPCFRPatch.CheckBinding(wrong ? other : correct,
+         scenario=="missing" ? null : scenario=="type" ? typeof(HarmonyMethod) :
+         wrong || scenario=="split" ? other : correct, inventory);
+     Check(ok==!reject,"wrong decision");
+     string message=SpriteSoundLog.Messages.Last();
+     Check(message.Contains("ssf=#1") && message.Contains("providerBase="),"missing identities");
+     if(!reject) {
+         Check(SpriteSoundLog.Warnings.Count==1 && message.Contains("extras=1") &&
+             message.Contains("#2 0Harmony") && message.Contains("binding=accepted"),"missing extra warning");
+         Check(!SpriteSoundLog.Messages.Any(x=>x.Contains("failed")),"false failure");
+     } else Check(message.Contains("binding=rejected") && SpriteSoundLog.Warnings.Count==0,"bad rejection");
+     Console.WriteLine("PASS controlled binding "+scenario+" "+message);
+ }
+ static void Dual(string path) {
+     var original=typeof(Harmony).Assembly;
+     var extra=Assembly.Load(System.IO.File.ReadAllBytes(path));
+     var list=AppDomain.CurrentDomain.GetAssemblies().Where(a=>a.GetName().Name=="0Harmony").ToArray();
+     Console.WriteLine("Inventory: "+string.Join(" | ",list.Select(a=>a.FullName)));
+     if(list.Length==1 && ReferenceEquals(extra,original)) {
+         Console.WriteLine("SKIP runtime unified the two loads. Coexistence untested here.");return;
+     }
+     Check(list.Length==2 && list.Any(a=>ReferenceEquals(a,original)) &&
+         list.Any(a=>ReferenceEquals(a,extra)) && !ReferenceEquals(extra,original) &&
+         extra.GetName().Version==new Version("2.2.2.0") &&
+         original.GetName().Version==new Version("2.4.2.0"),"runtime inventory mismatch");
+     var r=Setup();
+     while(r.MoveNext()){}
+     Check(owner.IsReady && Hook() && SpriteSound_NPCFRPatch.VerifyInstalled(),
+         "dual runtime failed: "+string.Join(" ",SpriteSoundLog.Messages));
+     Check(SpriteSound_NPCFRPatch.Init(dependency) && SpriteSoundLog.Warnings.Count==1 &&
+         SpriteSoundLog.Warnings[0].Contains("extras=1") && SpriteSoundLog.Warnings[0].Contains("2.2.2.0"),
+         "warning count or version");
+     var go=new UnityEngine.GameObject();
+     go.AddComponent<SpriteSoundIdentity>().SoundKey="old";
+     go.AddComponent<DaggerfallWorkshop.DaggerfallBillboard>().SetMaterial(1,2,3);
+     Check(go.GetComponent<SpriteSoundIdentity>()==null,"dual vanilla postfix");
+#if NPCFR
+     go.AddComponent<FlatReplacer.ReplacementBillboard>().SetMaterial("new",new UnityEngine.Vector2(),null,0,0,false);
+     Check(go.GetComponent<SpriteSoundIdentity>().SoundKey=="new","dual replacement postfix");
+#endif
+     SpriteSound_NPCFRPatch.Shutdown();
+     Console.WriteLine("PASS two distinct real libraries, real SSF hooks on stand-in targets and one warning");
+ }
+ static void Main(string[] args){
+ if(args.Length>0) {
+     if(args[0]=="dual") Dual(args[1]); else Decision(args[0]);
+     return;
+ }
+#if NOVANILLA || PARTIAL
+ Test("required target or partial install failure prevents discovery and rolls back",()=>{
+     var r=Setup();
+#if PARTIAL
+     var target=typeof(DaggerfallWorkshop.DaggerfallBillboard).GetMethod("SetMaterial");
+     var h=new Harmony("independent");
+     h.Patch(target,postfix:new HarmonyMethod(typeof(HarmonyMigrationTests).GetMethod("OtherPostfix")));
+#endif
+     Check(r.MoveNext(),"missing barrier");
+     Rejected(r);
+     Check(!SpriteSound_NPCFRPatch.VerifyInstalled(),"partial state survived");
+#if PARTIAL
+     Check(SpriteSoundLog.Messages.Any(x=>x.Contains("DaggerfallBillboard.SetMaterial") && x.Contains("patched=")),"vanilla never patched");
+     Check(Harmony.GetPatchInfo(target).Owners.SequenceEqual(new[]{"independent"}),"rollback damaged ownership");
+     h.UnpatchAll("independent");
+#else
+     Check(SpriteSoundLog.Messages.Any(x=>x.Contains("MissingMethodException")),"wrong failure");
+#endif
+ });
+#else
+ Test("duplicate enabled dependency rejected",()=>{var r=Setup();ModManager.Instance.Mods=new[]{dependency,new Mod{FileName="daggerfall.harmony"},owner};Rejected(r);});
+ Test("invalid provider version rejected",()=>{var r=Setup();dependency.ModInfo.ModVersion="invalid";Rejected(r);});
+ Test("provider lost after patching rolls back",()=>{var r=Setup();Check(r.MoveNext()&&r.MoveNext(),"not patched");provider.isActiveAndEnabled=false;Rejected(r);Check(!SpriteSound_NPCFRPatch.VerifyInstalled(),"retained");});
+ Test("provider replaced after patching rolls back",()=>{var r=Setup();Check(r.MoveNext()&&r.MoveNext(),"not patched");provider.isActiveAndEnabled=false;new UnityEngine.GameObject().AddComponent<Provider>();Rejected(r);});
+ Test("provider reference resolution failure rejected",()=>{var r=Setup();Check(r.MoveNext(),"missing barrier");dependency.MissingType=true;Rejected(r);});
+ Test("single binding has no extra warning",()=>{var r=Setup();while(r.MoveNext()){}Check(owner.IsReady && SpriteSoundLog.Messages.Count(x=>x.Contains("binding=accepted extras=0"))==1 && !SpriteSoundLog.Warnings.Any(x=>x.Contains("extras=")),"wrong warning");});
+
  Test("missing dependency produces error without discovery",()=>{var r=Setup();ModManager.Instance.Mods=new[]{owner};Rejected(r);});
  Test("disabled dependency rejected",()=>{var r=Setup();dependency.Enabled=false;Rejected(r);});
  Test("wrong load order rejected",()=>{var r=Setup();dependency.LoadPriority=2;Rejected(r);});
@@ -76,13 +184,26 @@ class HarmonyMigrationTests {
  Test("real vanilla postfix clears replacement identity",()=>{var go=new UnityEngine.GameObject();go.AddComponent<SpriteSoundIdentity>().SoundKey="old";go.AddComponent<DaggerfallWorkshop.DaggerfallBillboard>().SetMaterial(1,2,3);Check(go.GetComponent<SpriteSoundIdentity>()==null,"identity remained");});
 #if NPCFR
  Test("real optional NPCFR postfix saves identity",()=>{var go=new UnityEngine.GameObject();go.AddComponent<FlatReplacer.ReplacementBillboard>().SetMaterial("npc-key",new UnityEngine.Vector2(),null,0,0,false);Check(go.GetComponent<SpriteSoundIdentity>().SoundKey=="npc-key","key not saved");});
+#elif UNSUPPORTED
+ Test("unexpected NPCFR signature warns without blocking vanilla",()=>{Check(owner.IsReady && SpriteSoundLog.Warnings.Count(x=>x.Contains("unsupported-signature"))==1,"wrong signature behavior");});
 #else
  Test("absent NPCFR is reported as optional",()=>{Check(SpriteSoundLog.Messages.Any(x=>x.Contains("NPCFR=absent")),"absent notice missing");});
 #endif
  Test("duplicate patch init keeps one owned postfix",()=>{Check(SpriteSound_NPCFRPatch.Init(dependency),"repeat init failed");var m=typeof(DaggerfallWorkshop.DaggerfallBillboard).GetMethod("SetMaterial");Check(Harmony.GetPatchInfo(m).Postfixes.Count(x=>x.owner=="com.spritesound.npcfr_fix")==1,"duplicate hook");});
- Test("shutdown preserves another owner's real patch",()=>{var h=new Harmony("other.mod");var m=typeof(DaggerfallWorkshop.DaggerfallBillboard).GetMethod("SetMaterial");h.Patch(m,postfix:new HarmonyMethod(typeof(HarmonyMigrationTests).GetMethod("OtherPostfix")));SpriteSound_NPCFRPatch.Shutdown();Check(Harmony.GetPatchInfo(m).Owners.Contains("other.mod"),"other owner removed");h.UnpatchAll("other.mod");});
+ Test("shutdown preserves another owner's real patch",()=>{var h=new Harmony("other.mod");var m=typeof(DaggerfallWorkshop.DaggerfallBillboard).GetMethod("SetMaterial");h.Patch(m,postfix:new HarmonyMethod(typeof(HarmonyMigrationTests).GetMethod("OtherPostfix")));SpriteSound_NPCFRPatch.Shutdown();SpriteSound_NPCFRPatch.Shutdown();Check(Harmony.GetPatchInfo(m).Owners.Contains("other.mod"),"other owner removed");h.UnpatchAll("other.mod");});
+ Test("owner alone cannot satisfy expected postfix",()=>{
+    var r=Setup();
+    Check(r.MoveNext()&&r.MoveNext(),"not installed");
+    var h=new Harmony("com.spritesound.npcfr_fix");
+    var m=typeof(DaggerfallWorkshop.DaggerfallBillboard).GetMethod("SetMaterial");
+    h.Unpatch(m,HarmonyPatchType.Postfix,h.Id);
+    h.Patch(m,postfix:new HarmonyMethod(typeof(HarmonyMigrationTests).GetMethod("OtherPostfix")));
+    Rejected(r);
+    Check(!Harmony.GetPatchInfo(m).Owners.Contains(h.Id),"orphaned hook");
+ });
  Test("late hook removal blocks discovery",()=>{var r=Setup();Check(r.MoveNext()&&r.MoveNext(),"did not install");new Harmony("test.cleanup").UnpatchAll();Rejected(r);});
  Test("destroy clears session and permits next boot",()=>{var r=Setup();while(r.MoveNext()){}typeof(SpriteSoundHarmonyBootstrap).GetMethod("OnDestroy",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(boot,null);Check(!SpriteSoundHarmonyBootstrap.IsRunning&&!owner.IsReady&&!SpriteSound_NPCFRPatch.VerifyInstalled(),"shutdown leaked state");});
+#endif
  Console.WriteLine(passed+" migration checks passed using real Harmony "+typeof(Harmony).Assembly.GetName().Version);
  }
 }

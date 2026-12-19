@@ -1,9 +1,9 @@
 ManifestFileVersion: 0
-CRC: 1678900464
+CRC: 4237320065
 Hashes:
   AssetFileHash:
     serializedVersion: 2
-    Hash: 5f7d7954bf45b939e5c33623ec502cf3
+    Hash: b4c4ec84b8cac1a5bc11185df3652fad
   TypeTreeHash:
     serializedVersion: 2
     Hash: 5ad585dd02dfb5016c0dad519eab8f49
@@ -13,7 +13,7 @@ ClassTypes:
   Script: {instanceID: 0}
 SerializeReferenceClassIdentifiers: []
 Assets:
-- Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/SpriteSoundFramework.dfmod.json
+- Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/SpriteSoundFramework.dfmod.json
 - Assets/Untracked/ModBuilder/Sprite Sound Framework - Reverberated.dll.bytes
-- Assets/Untracked/ModBuilder/SSF-Reverberated-1.4.2/SpriteSoundFramework-main/modsettings.json
+- Assets/Game/Mods/SSF-Reverberated-1.4.3/SpriteSoundFramework-main/modsettings.json
 Dependencies: []

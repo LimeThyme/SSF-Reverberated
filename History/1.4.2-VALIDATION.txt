@@ -1,0 +1,26 @@
+SSF REVERBERATED 1.4.2 CANDIDATE - 2026-10-20
+
+PASS full 10-file source compilation with installed Unity 2019.4.41f2/DFU assemblies
+     and Lib.Harmony 2.4.2 net472 (assembly version 2.4.2.0).
+PASS included Build-Candidate.ps1 compiled and generated SSF-only staging assets.
+PASS 16 migration checks without NPCFR + 16 with compatible NPCFR stand-in.
+     These execute real Harmony patches under Unity Mono; Unity/DFU are stand-ins.
+PASS 19 existing conductor tests (simulated audio device).
+PASS 2 schema checks using actual DFU serializer/types: manifest and logging toggle.
+PASS seven unchanged source files compared byte-for-byte with packaged 1.4.1.
+PASS provider source hashes matched the pinned upstream commit in evidence JSON.
+
+ValidationRecords contains text output; runtime test executables/reference DLLs
+and BuildOutput are excluded from the source ZIP. Source hashes cover all ten files.
+Run validate_package.py with the original packaged 1.4.1 ZIP for a read-only audit.
+
+NOT PERFORMED:
+- No Unity Play Mode or installed-game run for this candidate.
+- No Mod Builder .dfmod platform bundles produced or tested.
+- No Windows/macOS/Linux speaker/audio timing certification.
+- No verification that the known Tavern timing observation is fixed.
+
+The frame barrier follows the reviewed synchronous provider Start implementation.
+The unit tests exercise that ordering contract, not Unity's actual scheduler.
+Follow the manual test matrix in HARMONY-MIGRATION.md before releasing as tested.
+Installed game/project files, loose Harmony DLLs and the 1.4.1 ZIP were untouched.

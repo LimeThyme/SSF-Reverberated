@@ -1,0 +1,63 @@
+Sprite Sound Framework - Reverberated | Nexus Changelog | 1.1 to 1.4.2
+Each change is listed on one line; intermediate versions between 1.1 and 1.3.8 are not assigned because the surviving backups do not establish their release numbers.
+
+1.1 - Added configurable positional sounds to sprites and billboards using WAV files and per-sprite JSON settings.
+1.1 - Supported loops, random sound variants, musician tracks, animation-frame sounds, volume controls, and distance settings.
+1.1 - Added sound and configuration caching, sprite discovery, sound identity lookup, and NPC Flat Replacer compatibility hooks.
+1.1 - Included basic global musician synchronization, game-pause handling, and muffling for obstructed sounds.
+
+Between 1.1 and 1.3.8 - Prevented routine sprite discovery and repeated initialization from restarting existing playback.
+Between 1.1 and 1.3.8 - Limited each emitter to one active playlist and checked hearing range before starting sounds.
+Between 1.1 and 1.3.8 - Added playback-session checks so outdated sound loads could not restart stopped or replaced playback.
+Between 1.1 and 1.3.8 - Preserved established loop positions when leaving hearing range and separated distance pauses from game pauses.
+Between 1.1 and 1.3.8 - Made hearing-range calculations consistent and added a boundary margin to reduce rapid stopping and starting.
+Between 1.1 and 1.3.8 - Improved obstruction checks to ignore triggers, billboards, and the emitter's own colliders.
+Between 1.1 and 1.3.8 - Added smoother distance fades and gave nearby sounds higher playback priority.
+Between 1.1 and 1.3.8 - Added audio-device and virtual-voice diagnostics to help investigate sound cutoffs.
+
+1.3.8 - Moved SSF playback onto its own audio source so native animal sounds could no longer rewind or alter it.
+1.3.8 - Temporarily suspended native random animal playback when an SSF replacement was ready and restored it when SSF released control.
+1.3.8 - Applied DFU's sound-volume setting to SSF playback.
+1.3.8 - Prevented loop starts and range resumes during game pause, including when sound loading finished after pausing.
+1.3.8 - Fixed an intermediate playlist regression that prevented musician and random tracks from receiving their loaded clips.
+1.3.8 - Added checks to reject outdated frame-triggered sound loads and expanded animal playback diagnostics.
+1.3.8 - Removed the experimental offset for duplicate loops, restoring new loops to their normal starting position.
+1.3.8 - Updated the mod description, credits, version, and build paths while preserving the original mod identity.
+
+1.3.8-DEBUG / 1.3.8-RELEASE - Preserved the tested playback behavior in separate debug and release source packages with comments and build instructions.
+1.3.8-DEBUG - Added a dedicated SSF logger with detailed playback diagnostics and plain-language troubleshooting comments.
+1.3.8-DEBUG - Replaced timestamped application-data logs with a mod-relative log directory and current/previous log rotation.
+1.3.8-DEBUG - Added immediate log writes, orderly shutdown, competing-writer protection, and fallback to Unity's log.
+1.3.8-RELEASE - Removed detailed diagnostic sampling while retaining playback fixes and operational warnings and errors.
+
+1.3.9-DEBUG - Replaced global musician synchronization with independent local ensembles for nearby musicians.
+1.3.9-DEBUG - Added optional musicianSyncGroup and musicianGroupRadius settings, with a default grouping radius of 12 world units.
+1.3.9-DEBUG - Restricted group song choices to tracks shared by every member and reported groups with no compatible songs.
+1.3.9-DEBUG - Loaded musical parts before playback and rejected tracks with duration differences greater than 100 milliseconds.
+1.3.9-DEBUG - Scheduled musicians against one shared audio clock, keeping pitch fixed and disabling Doppler effects.
+1.3.9-DEBUG - Preserved the group's song position through pauses and let returning musicians join at the current position.
+1.3.9-DEBUG - Coordinated song changes, rebuilt groups when membership changed, and cancelled outdated playback during scene transitions.
+1.3.9-DEBUG - Prevented ordinary random sounds and animation-frame triggers from interfering with musician playback.
+1.3.9-DEBUG - Added load timeouts, unusable-song rejection, unexpected-stop recovery, and avoidance of immediate song repeats when alternatives exist.
+1.3.9-DEBUG - Added detailed ensemble logging, a musician asset audit, and simulated playback tests.
+
+1.4.0 - Reunified debug and release into one build with optional logging.
+1.4.0 - Added the saved Enable Mod Logging checkbox in Mod Options, disabled by default.
+1.4.0 - Allowed logging to be toggled during play without restarting sounds or musician ensembles.
+1.4.0 - Skipped periodic diagnostics when logging was disabled while retaining operational warnings and errors in Unity's log.
+1.4.0 - Rotated the current and previous logs only on the first logging activation of a game session; later activations appended to the same file.
+1.4.0 - Preserved old logs when logging stayed disabled and used Unity's log as a fallback if the dedicated log could not be opened.
+
+1.4.1 - Clarified the log header when logging resumed during the same game session.
+1.4.1 - Updated comments throughout the source to explain behavior, safeguards, expected results, and troubleshooting details.
+1.4.1 - Added a detailed comparison with the original source and corrected attribution of inherited features and intermediate patch regressions.
+1.4.1 - Documented remaining timing and testing limitations and corrected the mod version to 1.4.1.
+
+1.4.2 - Added Daggerfall.Harmony as a required dependency loaded before Reverberated, with startup checks for provider 2.4.2.2 or newer and Harmony library 2.4.2.0.
+1.4.2 - Removed SSF's direct loading of a loose 0Harmony.dll from the Mods folder and replaced reflection-based patch calls with direct Harmony calls.
+1.4.2 - Waited for Daggerfall.Harmony's startup cleanup before installing SSF patches and verified that the patches remained installed before sprite discovery began.
+1.4.2 - Added diagnostics for missing or disabled dependencies, incorrect load order, unsupported versions, conflicting assemblies, and patch results.
+1.4.2 - Kept NPC Flat Replacer optional, warned about unexpected method signatures, and stopped startup if the required vanilla patch could not be installed.
+1.4.2 - Prevented duplicate startup and removed only SSF-owned patches during failure or shutdown.
+1.4.2 - Added a compile/staging script, real-Harmony migration tests, package validation, and a detailed migration guide without distributing a separate Harmony DLL.
+1.4.2 - Retained the existing animal playback, local ensemble, and optional logging behavior from 1.4.1.

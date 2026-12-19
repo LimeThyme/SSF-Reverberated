@@ -21,7 +21,7 @@ class LocalLoggerTests
     static void Main(){
         string root=Path.GetFullPath("work/local-logger-tests-"+Guid.NewGuid().ToString("N"));
         string mods=Path.Combine(root,"custom Mods","nested mod");
-        string dir=Path.Combine(mods,"SSF","Logs"),cur=Path.Combine(dir,"SSF.log"),prev=Path.Combine(dir,"SSF-prev.log");
+        string dir=Path.Combine(mods,"Logs","SSF"),cur=Path.Combine(dir,"ssf.log"),prev=Path.Combine(dir,"ssf-prev.log");
         SpriteSoundLog.BeginSession(mods, true);SpriteSoundLog.Info("run one {literal} Ω");
         SpriteSoundLog.Warning("warning");SpriteSoundLog.Error("error");
         Check(File.Exists(cur)&&!File.Exists(prev),"Creates log under supplied mod directory");

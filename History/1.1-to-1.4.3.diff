@@ -1,0 +1,3020 @@
+--- 1.1/SpriteSoundConfig.cs
++++ 1.4.3/SpriteSoundConfig.cs
+@@ -1,52 +1,73 @@
++// PATCH HISTORY: the existing per-key JSON format is retained. The two new
++// musician group fields supply optional grouping hints; missing fields keep the
++// 12-unit automatic grouping default. The Enable Mod Logging checkbox lives in
++// DFU's separate modsettings.json asset, not in these individual sound configs.
++// Provenance: compared with the user-supplied original files; see SOURCE-CHANGES.md.
++
++// JSON configuration records and per-key configuration cache.
++// Public field names are the on-disk format. Keep them compatible with existing
++// JSONs. FrameSoundData links an animation frame number to a sound key.
++
+ using System.Collections.Generic;
+ using System.IO;
+ using UnityEngine;
+ 
+ namespace SpriteSoundFramework
+ {
+-    // 1. Define the structure for a frame trigger
+     [System.Serializable]
+     public struct FrameSoundData
+     {
+-        public int frame;       // The frame number (0, 1, 2...)
+-        public string soundKey; // The sound to play (e.g. "BroomSweep")
++        public int frame;
++        public string soundKey;
+     }
+ 
+     [System.Serializable]
+     public class SpriteSoundConfigData
+     {
++        // Default playback settings used when a config file is missing.
++        // These defaults are retained from the supplied original source.
++        // The JSON may override them; volume is later multiplied by the game sound slider.
++        // Here loop=true requests continuous playback, not necessarily Unity clip.loop.
++        // Ordinary fixed sounds loop in Unity. Randomized sounds and musicians instead
++        // advance their playlists. A musician needs loop=true to join the conductor.
+         public bool loop = true;
+         public float volume = 1.0f;
+         public float minDistance = 1.0f;
+         public float maxDistance = 12.0f;
+         public string rolloff = "logarithmic";
+-        
+-        // 2. Replaced the broken Dictionary with a List
++        // Optional animation-frame sound triggers.
++        // A list is used so Unity JSON serialization can read each frame/soundKey pair.
+         public List<FrameSoundData> frameSounds = new List<FrameSoundData>();
+-
+         public bool isMusician = false;
++        // Nearby musicians with the same label form a band. An empty label enables
++        // automatic grouping. Labels are per sprite key, not per placed stage instance.
++        // Every pair must be within the smaller of their radii, measured in world units.
++        public string musicianSyncGroup = "";
++        public float musicianGroupRadius = 12f;
+         public bool randomize = false;
+     }
+ 
+     public static class SpriteSoundConfig
+     {
+-        private static readonly Dictionary<string, SpriteSoundConfigData> cache =
+-            new Dictionary<string, SpriteSoundConfigData>();
+-
++        // Bad JSON falls back to defaults for that key and emits an operational error.
++        // A fallback is cached too, so fixing the file does not repair the live instance.
++        // Field values are not comprehensively validated here; the emitter clamps ranges.
++        // When debugging, inspect the JSON and resolved key as well as the audible result.
++        private static readonly Dictionary<string, SpriteSoundConfigData> cache = new Dictionary<string, SpriteSoundConfigData>();
++        // Read and cache a key's JSON, or cache defaults when loading fails.
++        // Errors are logged. Both loaded settings and fallback defaults are cached, so
++        // editing a JSON during a session does not automatically refresh an existing key.
+         public static SpriteSoundConfigData GetConfig(string key)
+         {
+             if (cache.TryGetValue(key, out SpriteSoundConfigData cfg))
+                 return cfg;
+-
+             string path = BuildJsonPath(key);
+-
+             if (File.Exists(path))
+             {
+                 try
+                 {
+                     string json = File.ReadAllText(path);
+                     SpriteSoundConfigData loaded = JsonUtility.FromJson<SpriteSoundConfigData>(json);
+-
+                     if (loaded != null)
+                     {
+                         cache[key] = loaded;
+@@ -55,7 +76,7 @@
+                 }
+                 catch (System.Exception ex)
+                 {
+-                    Debug.LogError($"[SpriteSound] Failed reading JSON for {key}: {ex}");
++                    SpriteSoundLog.Error($"[SpriteSound] Failed reading JSON for {key}: {ex}");
+                 }
+             }
+ 
+@@ -64,14 +85,11 @@
+             return def;
+         }
+ 
++        // Locate the key's JSON beside its WAV assets.
++        // No asset contents are rewritten by this loader.
+         private static string BuildJsonPath(string key)
+         {
+-            return Path.Combine(
+-                Application.streamingAssetsPath,
+-                "Sound",
+-                "SpriteSounds",
+-                key + ".json"
+-            );
++            return Path.Combine(Application.streamingAssetsPath, "Sound", "SpriteSounds", key + ".json");
+         }
+     }
+-}
+\ No newline at end of file
++}
+--- 1.1/SpriteSoundEmitter.cs
++++ 1.4.3/SpriteSoundEmitter.cs
+@@ -1,165 +1,570 @@
++// PATCH HISTORY: the supplied original source reused the billboard's AudioSource.
++// This version owns a child source instead, so DFU's random animal controller
++// cannot rewind our clip or replace our gain. Animal suppression, safer async
++// starts, game-volume scaling and diagnostic traces were added during this patch.
++// Generation tickets, explicit range/game pause state and controlled playlist
++// ownership were absent from the original. They were introduced during patching
++// and later tightened as gameplay tests exposed additional lifecycle cases.
++// Musician playback now belongs to SpriteSoundEnsembles. Keep the ordinary-loop
++// path separate: a change for bands must not restart an animal or ambient loop.
++// Provenance: compared with the user-supplied original files; see SOURCE-CHANGES.md.
++
++// Sprite Sound Framework: per-billboard playback and spatial sound.
++// Owns a child AudioSource, preserves paused loops, and cancels stale loading work.
++// Grouped musician playback with optional diagnostics; non-musician fixes retained.
++// A coroutine is work that can wait across frames; an emitter is one sprite's sound controller.
++// The built-in DFU animal controller must never share SSF's AudioSource. Its random
++// Play() calls were rewinding SSF clips, changing volume, and cutting off the fade tail.
++// The logging checkbox enables playback, voice, and audio-device diagnostics. Quiet WAV passages
++// and Unity choosing not to mix a voice are different from a stopped or restarted clip.
++
+ using System.Collections;
+ using System.Collections.Generic;
+ using UnityEngine;
+ using UnityEngine.Networking;
+ using DaggerfallWorkshop;
+-using DaggerfallWorkshop.Game; 
++using DaggerfallWorkshop.Game;
+ 
+ namespace SpriteSoundFramework
+ {
+-    [RequireComponent(typeof(AudioSource))]
+-    [RequireComponent(typeof(AudioLowPassFilter))] 
+     public class SpriteSoundEmitter : MonoBehaviour
+     {
++        // SSF owns the child source and filter; the parent can still host native DFU audio.
++        // Think of the child as a separate player attached to this sprite. It follows the
++        // sprite but has its own playback cursor and volume. Do not replace it with
++        // GetComponent<AudioSource>() on the billboard: that recreates the ownership conflict.
+         private AudioSource audioSource;
++        private GameObject audioObject;
++        // Remember native animal components and their prior enabled states for restoration.
++        // Only the native random-animal preset on a 201_ key is suspended. We save whether
++        // each component was enabled before taking over, so removing or disabling SSF can
++        // return control without enabling a component that was originally disabled.
++        private DaggerfallAudioSource nativeAnimalController;
++        private AudioSource nativeAnimalSource;
++        private bool nativeAnimalSuppressed;
++        private bool nativeControllerWasEnabled;
++        private bool nativeSourceWasEnabled;
+         private AudioLowPassFilter lowPassFilter;
+         private Transform playerTransform;
+-        
+-        private Billboard billboard; 
++        private Billboard billboard;
+         private int lastFrame = -1;
+-
++        // baseKey identifies the sprite; currentKey identifies its selected track or variant.
++        // Several sprites can use the same key. Use the object ID in debug logs to tell
++        // those separate physical animals apart; the key alone does not identify a player.
+         private string baseKey;
+         private string currentKey;
+         private bool initialized = false;
+-        
+         private bool loop = false;
+-        private bool isMusician = false;    
+-        private bool isRandomized = false;  
++        private bool isMusician = false;
++        private bool isRandomized = false;
++        private string musicianSyncGroup = "";
++        private float musicianGroupRadius = 12f;
++
++        // The conductor controls only looping musicians. All other sounds keep their
++        // existing owner. A group label separates nearby bands; distance still applies.
++        // Membership uses the musician flag and loop setting, not hearing range. A
++        // member outside hearing range still constrains the shared song list. Audible
++        // means eligible to schedule by distance/source state, not guaranteed heard:
++        // volume, walls, silent WAV passages and Unity voice limits can still mute it.
++        internal bool EnsembleMember => initialized && loop && isMusician && isActiveAndEnabled && gameObject.activeInHierarchy;
++        internal bool EnsembleAudible => EnsembleMember && inPlaybackRange && audioSource != null && audioSource.isActiveAndEnabled;
++        internal string EnsembleLabel => musicianSyncGroup;
++        internal float EnsembleRadius => musicianGroupRadius;
++        internal int EnsembleScene => gameObject.scene.handle;
++        internal int EnsembleTicket => playbackGeneration;
++        internal AudioSource EnsembleSource => audioSource;
++
++        // A start time on Unity's audio clock avoids starting one musician per frame.
++        // The cursor is expressed in samples so a returning listener joins the song
++        // already in progress. Setting pitch and Doppler prevents accidental speed drift.
++        // Only the conductor calls this method. StopPlayback cancels old source work,
++        // then the new generation ticket lets the conductor detect a later range stop.
++        // Scheduling does not disable native music sources or change a band's membership.
++        internal void ScheduleEnsemble(AudioClip clip, string key, double dspStart, double seconds)
++        {
++            StopPlayback();
++            currentKey = key;
++            audioSource.clip = clip;
++            audioSource.loop = false;
++            audioSource.pitch = 1f;
++            audioSource.dopplerLevel = 0f;
++            audioSource.timeSamples = Mathf.Clamp((int)(seconds * clip.frequency), 0, clip.samples - 1);
++            audioSource.PlayScheduled(dspStart);
++        }
++
++        internal void StopEnsemble() { StopPlayback(); }
++
++        // Configuration volume before the game sound slider and distance-tail gain.
++        // The final gain is configuration volume times the game's sound-effects volume.
++        // Unity then applies normal 3D attenuation. A logged source volume is not the
++        // actual loudness reaching the listener.
+         private float originalVolume = 1.0f;
+-        private List<FrameSoundData> frameTriggers = null; 
+-
+-        private float targetCutoff = 22000f; 
++        private List<FrameSoundData> frameTriggers = null;
++        private float targetCutoff = 22000f;
+         private const float cutoffClear = 22000f;
+-        private const float cutoffMuffled = 1000f; 
+-        private int wallLayerMask = 1 << 0; 
+-
++        private const float cutoffMuffled = 1000f;
++        private int wallLayerMask = 1 << 0;
++        // Keep one playlist owner and a generation number for canceling obsolete work.
++        // A generation is a session ticket. Stopping or changing the sprite increments it.
++        // A WAV request that finishes later must still hold the current ticket before it
++        // can touch the source. Stop only the owned playlist, not all emitter coroutines.
++        private bool playlistRoutineActive = false;
++        private int playbackGeneration = 0;
++        private Coroutine playlistRoutine = null;
++        // Range availability is separate from a paused source or a destroyed session.
++        // Being outside range can preserve an established loop. Disabling the emitter or
++        // changing its identity ends that session. These conditions must stay distinct.
++        private bool inPlaybackRange = false;
++        // Remember a loop paused because the listener moved away.
++        // A source reports isPlaying=false when paused. That does not mean it needs a
++        // new Play() call; resume the existing cursor with UnPause().
++        private bool pausedByRange = false;
++        // Keep game pause independent of distance pause.
++        // Closing a menu must not wake a sound that is still outside its playback range.
++        // Startup checks also inspect timeScale, because the manager and emitter can run
++        // in different orders during the frame when a pause begins.
++        private bool pausedByManager = false;
++        // Limit periodic animal state samples to about one per second.
++        // Samples run with the distance sensor, not a separate real-time timer. They are
++        // not guaranteed during game pause. Explicit pause/resume events retain the cursor
++        // needed to compare those boundaries.
++        private float nextPlaybackTraceTime;
++        // Expand logarithmic maxDistance once; linear sources retain their configured range.
++        // For maxDistance=5, the calculation is 5 * 5 + 2 = 27. Do not multiply the resulting
++        // AudioSource.maxDistance again. The multiplier changes reach, not the WAV contents.
++        private const float playbackRangeMultiplier = 5.0f;
++        private const float playbackRangePadding = 2.0f;
+         public string Key => baseKey;
+         public bool IsInitialized => initialized;
+-
++        // Allow an active sound two extra distance units before range suspension.
++        // This small gap between the entry and exit boundaries prevents rapid toggling
++        // when the player stands near the edge. Both boundaries include the fade tail.
++        private const float playbackExitHysteresis = 2.0f;
++        // Track voice state changes for debug logging.
++        // A virtual source can still report playing=true: Unity advances the logical
++        // playback but may not mix it into audible output. An initial virtual=true with
++        // playing=false is not proof that a playing voice was taken away.
++        private bool lastVirtualState = false;
++        private bool virtualStateInitialized = false;
++        // Keep author settings separate from the expanded Unity range.
++        // minDistance is the near region before normal distance attenuation starts.
++        // effectiveAudioDistance is assigned to Unity maxDistance, and is not the final
++        // pause boundary; the additional fade tail extends beyond it.
++        private float configuredMinDistance;
++        private float configuredMaxDistance;
++        private float effectiveAudioDistance;
++        // Fade the logarithmic remainder beyond Unity maxDistance before suspending playback.
++        // Unity logarithmic attenuation can leave a quiet remainder at maxDistance.
++        // SSF lowers only that remainder across a clamped 6-12 unit tail. For a range
++        // of 27, the tail is 6.75: entry is 33.75 and active exit is 35.75.
++        private float playbackFadeTailDistance;
++        private float playbackSuspendDistance;
++        private const float playbackFadeTailRatio = 0.25f;
++        private const float playbackFadeTailMin = 6.0f;
++        private const float playbackFadeTailMax = 12.0f;
++        // Lower Unity priority numbers are more important; favor nearby SSF sources.
++        // The first 60% of the suspension radius keeps priority 112. Farther sources
++        // gradually approach 220. This influences voice selection; it cannot guarantee
++        // a real voice or increase Unity's total voice budget.
++        private const int ssfNearPriority = 112;
++        private const int ssfFarPriority = 220;
++        private const float ssfPriorityFadeStart = 0.60f;
++        // Create and configure the owned audio child, then register this emitter.
++        // DFU's parent AudioSource remains separate. The low-pass filter also belongs on
++        // the child so SSF muffling does not affect a native sound on the billboard.
++        // No clip starts here; initialization and the distance check decide when to play.
++        // ORIGINAL COMPARISON: RequireComponent and GetComponent originally used parent audio components.
++        // They have been replaced by a child owned only by SSF. This changes ownership,
++        // not just hierarchy: native controllers must not keep writing to the same source.
+         void Awake()
+         {
+-            audioSource = GetComponent<AudioSource>();
+-            if (!audioSource) audioSource = gameObject.AddComponent<AudioSource>();
+-
+-            lowPassFilter = GetComponent<AudioLowPassFilter>();
+-            if (lowPassFilter == null) lowPassFilter = gameObject.AddComponent<AudioLowPassFilter>();
+-            
++            audioObject = new GameObject("SSF Audio");
++            audioObject.transform.SetParent(transform, false);
++            audioSource = audioObject.AddComponent<AudioSource>();
++            lowPassFilter = audioObject.AddComponent<AudioLowPassFilter>();
+             lowPassFilter.cutoffFrequency = cutoffClear;
+             audioSource.spatialBlend = 1.0f;
+             audioSource.playOnAwake = false;
+             audioSource.loop = false;
+-
+             billboard = GetComponent<Billboard>();
+-
+             if (SpriteSoundManager.Instance != null)
+                 SpriteSoundManager.Instance.RegisterEmitter(this);
+         }
+ 
++        // Resolve and cache the player transform when it is available.
++        // Distance work waits if the game has not supplied a player object yet. This
++        // helper does not create a player or take ownership of the player lifecycle.
++        private bool EnsurePlayerTransform()
++        {
++            if (playerTransform != null)
++                return true;
++            if (GameManager.Instance == null || GameManager.Instance.PlayerObject == null)
++                return false;
++            playerTransform = GameManager.Instance.PlayerObject.transform;
++            return playerTransform != null;
++        }
++
++        // Check the entry radius for explicit reactivation requests.
++        // Use the fade-tail endpoint here. The repeating sensor separately adds the
++        // exit margin for sources that are already in range.
++        private bool IsWithinPlaybackRange()
++        {
++            if (audioSource == null || !EnsurePlayerTransform())
++                return false;
++            float range = playbackSuspendDistance;
++            Vector3 delta = transform.position - playerTransform.position;
++            return delta.sqrMagnitude <= range * range;
++        }
++
++        // Pause an established loop; cancel a pending or active playlist routine.
++        // Only an established normal loop has finished its startup routine and can
++        // retain its cursor through this path. A loading or randomized playlist is
++        // canceled; musicians stop their source and later rejoin the conductor clock.
++        private void SuspendPlaybackForRange()
++        {
++            if (audioSource == null)
++                return;
++            if (isMusician) { StopPlayback(); return; }
++            if (playlistRoutine != null || playlistRoutineActive)
++            {
++                StopPlayback();
++                return;
++            }
++
++            if (audioSource.isPlaying)
++            {
++                audioSource.Pause();
++                pausedByRange = true;
++                TraceAnimalPlayback("range-pause");
++            }
++        }
++
++        // Resume the preserved range session when neither pause condition blocks it.
++        // Returning true means this session is already handled, even if the game is
++        // still paused. That prevents the caller from starting a replacement loop.
++        // If the source or clip is unavailable, clear the range flag and allow recovery.
++        private bool ResumePlaybackFromRange()
++        {
++            if (!pausedByRange)
++                return false;
++            if (pausedByManager || Time.timeScale < 0.01f)
++                return true;
++            if (audioSource == null || audioSource.clip == null || !audioSource.isActiveAndEnabled)
++            {
++                pausedByRange = false;
++                return false;
++            }
++
++            pausedByRange = false;
++            if (!pausedByManager)
++            {
++                audioSource.UnPause();
++                TraceAnimalPlayback("range-resume");
++            }
++
++            return true;
++        }
++
++        // Invalidate old loading work, cancel the owned playlist, and stop the source.
++        // This is a hard stop. It clears both pause flags and increments the generation
++        // even if Unity currently reports isPlaying=false. A paused source still holds
++        // state that must be discarded when its sprite is disabled or reconfigured.
++        // ORIGINAL COMPARISON: StopAllCoroutines used to be the broad reset. We now cancel the owned playlist
++        // and advance a generation ticket. One-shot requests may still finish, but must
++        // check that ticket before playing. This prevents old work reviving a reused flat.
++        private void StopPlayback()
++        {
++            TraceAnimalPlayback("stop-request");
++            pausedByRange = false;
++            pausedByManager = false;
++            playbackGeneration++;
++            if (playlistRoutine != null)
++            {
++                StopCoroutine(playlistRoutine);
++                playlistRoutine = null;
++            }
++
++            playlistRoutineActive = false;
++            if (audioSource != null)
++                audioSource.Stop();
++        }
++
++        // Start a single playlist only when the emitter is ready, audible, and unpaused.
++        // This is the normal loop entry point. A paused source is not a stopped source.
++        // Checking the pause flags and timeScale prevents the two menu-time restarts
++        // observed before the final guard was added. Existing playback and pending
++        // playlist work each prevent a second owner from starting.
++        private void EnsureLoopPlayback()
++        {
++            if (isMusician) return; // The group conductor is the sole musician playback owner.
++            if (!initialized || pausedByManager || pausedByRange || Time.timeScale < 0.01f || !loop || !inPlaybackRange || !isActiveAndEnabled || !gameObject.activeInHierarchy || audioSource == null || !audioSource.isActiveAndEnabled || audioSource.isPlaying || playlistRoutineActive || playlistRoutine != null || string.IsNullOrEmpty(currentKey))
++                return;
++            int generation = playbackGeneration;
++            playlistRoutine = StartCoroutine(GuardedPlaylistCoroutine(currentKey, generation));
++        }
++
++        // Track playlist ownership and clear it only for the current generation.
++        // A normal fixed loop returns after Play(); Unity then repeats the clip itself.
++        // A randomized playlist keeps this coroutine alive between tracks. Musicians
++        // are scheduled directly by the conductor and never enter this coroutine.
++        // An obsolete routine must not clear the ownership state of a newer session.
++        private IEnumerator GuardedPlaylistCoroutine(string key, int generation)
++        {
++            playlistRoutineActive = true;
++            yield return PlaylistCoroutine(key, generation);
++            if (generation == playbackGeneration)
++            {
++                playlistRoutineActive = false;
++                playlistRoutine = null;
++            }
++        }
++
++        // Reject work that belongs to an old, disabled, or out-of-range session.
++        // Pause is handled separately because a paused session can remain valid.
++        // Call this after asynchronous waits and before playback; the sprite may have
++        // changed while the WAV request was waiting.
++        private bool PlaybackStillValid(int generation)
++        {
++            return generation == playbackGeneration && initialized && inPlaybackRange && isActiveAndEnabled && gameObject.activeInHierarchy && audioSource != null && audioSource.isActiveAndEnabled;
++        }
++
++        // Defer initialized emitters until the next frame.
++        // Interior exits can enable many objects at once. Do not call Play() directly
++        // here; give the hierarchy a frame to settle, then let the sensor decide.
++        // ORIGINAL COMPARISON: OnEnable used to cancel every coroutine and immediately launch a playlist.
++        // Now it defers to a later sensor pass. Expected result: pooled/re-enabled objects
++        // wait until identity, range and pause conditions are valid before starting.
+         void OnEnable()
+         {
+-            if (initialized && loop && !string.IsNullOrEmpty(currentKey))
+-            {
+-                StopAllCoroutines();
+-                StartCoroutine(PlaylistCoroutine(currentKey));
+-            }
+-        }
+-
++            if (initialized)
++                StartCoroutine(DeferredPlaybackRefresh());
++        }
++
++        // Wait one frame before checking range and playback readiness.
++        // Recheck component activity after waiting. The object may have been disabled
++        // again during the transition.
++        private IEnumerator DeferredPlaybackRefresh()
++        {
++            yield return null;
++            if (isActiveAndEnabled)
++                SlowSensorUpdate();
++        }
++
++        // End the SSF session and restore native animal component states.
++        // Disabling the component is a real lifecycle boundary, not a temporary range
++        // pause. Old requests must not resume into a later use of this object.
++        void OnDisable()
++        {
++            inPlaybackRange = false;
++            StopPlayback();
++            RestoreNativeAnimalAudio();
++        }
++
++        // Cache the listener and schedule distance checks five times per second.
++        // The randomized first delay spreads work across frames. It does not randomize
++        // the starting point inside a WAV; fixed loops still start at time zero.
+         void Start()
+         {
+             if (GameManager.Instance != null && GameManager.Instance.PlayerObject != null)
+                 playerTransform = GameManager.Instance.PlayerObject.transform;
+-
+             InvokeRepeating(nameof(SlowSensorUpdate), Random.Range(0f, 0.2f), 0.2f);
+         }
+ 
+-        void OnDestroy() {
+-            if (SpriteSoundManager.Instance != null) SpriteSoundManager.Instance.UnregisterEmitter(this);
+-        }
+-
++        // Unregister this emitter, restore native ownership, and remove its audio child.
++        // The child must also be removed if only the emitter component is destroyed
++        // while its billboard survives. Unity null checks tolerate prior child cleanup.
++        void OnDestroy()
++        {
++            RestoreNativeAnimalAudio();
++            if (SpriteSoundManager.Instance != null)
++                SpriteSoundManager.Instance.UnregisterEmitter(this);
++            if (audioObject != null)
++                Destroy(audioObject);
++        }
++
++        // Temporarily suspend the matching native animal sound once its replacement is ready.
++        // Limit takeover to 201_ keys with DFU's PlayRandomlyIfPlayerNear preset.
++        // Save prior enabled states before stopping the native source. Waiting until a
++        // replacement clip is loaded avoids silencing native audio for a missing WAV.
++        // This does not disable every DFU sound or modify DFU's source files.
++        private void SuspendNativeAnimalAudio()
++        {
++            if (nativeAnimalSuppressed || !isActiveAndEnabled || string.IsNullOrEmpty(baseKey) || !baseKey.StartsWith("201_"))
++                return;
++            var controller = GetComponent<DaggerfallAudioSource>();
++            if (controller == null || controller.Preset != AudioPresets.PlayRandomlyIfPlayerNear)
++                return;
++            nativeAnimalController = controller;
++            nativeAnimalSource = controller.AudioSource;
++            nativeControllerWasEnabled = controller.enabled;
++            nativeSourceWasEnabled = nativeAnimalSource != null && nativeAnimalSource.enabled;
++            nativeAnimalSuppressed = true;
++            controller.enabled = false;
++            if (nativeAnimalSource != null)
++            {
++                nativeAnimalSource.Stop();
++                nativeAnimalSource.enabled = false;
++            }
++
++            TraceAnimalPlayback("native-suspended");
++        }
++
++        // Restore the native components to their saved enabled states.
++        // Restoration is safe to call more than once. It does not force an immediate
++        // native animal call; the restored controller resumes its own random schedule.
++        private void RestoreNativeAnimalAudio()
++        {
++            if (!nativeAnimalSuppressed)
++                return;
++            nativeAnimalSuppressed = false;
++            if (nativeAnimalSource != null)
++                nativeAnimalSource.enabled = nativeSourceWasEnabled;
++            if (nativeAnimalController != null)
++                nativeAnimalController.enabled = nativeControllerWasEnabled;
++            nativeAnimalSource = null;
++            nativeAnimalController = null;
++        }
++
++        // Configure a new sound identity; preserve playback when the key is unchanged.
++        // Repeated billboard scans are normal. The same key only refreshes the sensor.
++        // A different key stops old playback and restores the previous native controller
++        // before applying the next configuration. JSON cfg.loop controls looping; the
++        // loopDefault argument is retained for compatibility but is not used here.
++        // Initialization sets distance and gain but leaves startup to the range checks.
++        // ORIGINAL COMPARISON: Initialize always stopped/restarted sound before. Same-key initialization now
++        // only refreshes the sensor; a changed identity invalidates old work. The old
++        // loopDefault parameter was already unused, so JSON loop still decides behavior.
+         public void Initialize(string key, bool loopDefault)
+         {
+-            StopAllCoroutines();
+-            if (audioSource.isPlaying) audioSource.Stop();
+-
++            if (string.IsNullOrEmpty(key))
++                return;
++            if (initialized && baseKey == key)
++            {
++                if (isActiveAndEnabled)
++                    SlowSensorUpdate();
++                return;
++            }
++
++            StopPlayback();
++            RestoreNativeAnimalAudio();
+             baseKey = key;
+             currentKey = key;
+-            if (string.IsNullOrEmpty(baseKey)) return;
+-
+             SpriteSoundConfigData cfg = SpriteSoundConfig.GetConfig(baseKey);
+-            
+             if (cfg.frameSounds != null && cfg.frameSounds.Count > 0)
+                 frameTriggers = cfg.frameSounds;
+             else
+                 frameTriggers = null;
+-
+             originalVolume = cfg.volume;
+-            audioSource.volume = originalVolume;
+-            
+-            audioSource.minDistance = Mathf.Max(0.01f, cfg.minDistance);
+-            audioSource.maxDistance = Mathf.Max(audioSource.minDistance + 0.1f, cfg.maxDistance);
+-
++            audioSource.volume = originalVolume * DaggerfallUnity.Settings.SoundVolume;
++            configuredMinDistance = Mathf.Max(0.01f, cfg.minDistance);
++            configuredMaxDistance = Mathf.Max(configuredMinDistance + 0.1f, cfg.maxDistance);
++            audioSource.minDistance = configuredMinDistance;
+             switch (cfg.rolloff.ToLowerInvariant())
+             {
+-                case "linear": audioSource.rolloffMode = AudioRolloffMode.Linear; break;
+-                default: audioSource.rolloffMode = AudioRolloffMode.Logarithmic; break;
++                case "linear":
++                    audioSource.rolloffMode = AudioRolloffMode.Linear;
++                    effectiveAudioDistance = configuredMaxDistance;
++                    break;
++                default:
++                    audioSource.rolloffMode = AudioRolloffMode.Logarithmic;
++                    effectiveAudioDistance = configuredMaxDistance * playbackRangeMultiplier + playbackRangePadding;
++                    break;
++            }
++
++            audioSource.maxDistance = effectiveAudioDistance;
++            if (audioSource.rolloffMode == AudioRolloffMode.Logarithmic)
++            {
++                playbackFadeTailDistance = Mathf.Clamp(effectiveAudioDistance * playbackFadeTailRatio, playbackFadeTailMin, playbackFadeTailMax);
++                playbackSuspendDistance = effectiveAudioDistance + playbackFadeTailDistance;
++            }
++            else
++            {
++                playbackFadeTailDistance = 0f;
++                playbackSuspendDistance = effectiveAudioDistance;
+             }
+ 
+             loop = cfg.loop;
+             isMusician = cfg.isMusician;
++            musicianSyncGroup = (cfg.musicianSyncGroup ?? "").Trim();
++            musicianGroupRadius = float.IsNaN(cfg.musicianGroupRadius) || float.IsInfinity(cfg.musicianGroupRadius)
++                ? 12f : Mathf.Clamp(cfg.musicianGroupRadius, 0.5f, 100f);
+             isRandomized = cfg.randomize;
+-
+             if (SpriteSoundManager.Instance != null)
+             {
+-                if (isMusician)
+-                    currentKey = SpriteSoundManager.Instance.PickRandomMusicianTrack(baseKey);
+-                else if (isRandomized)
++                if (!isMusician && isRandomized)
+                     currentKey = SpriteSoundManager.Instance.PickRandomVariant(baseKey);
+             }
+ 
+             initialized = true;
+-
+-            if (loop) StartCoroutine(PlaylistCoroutine(currentKey));
+-        }
+-
+-        public void Reactivate() 
+-        { 
+-            if (!initialized) return;
+-            if (billboard == null) billboard = GetComponent<Billboard>();
+-
++            SlowSensorUpdate();
++        }
++
++        // Refresh a known emitter and update random variant selection when required.
++        // This compatibility entry point is not used to restart same-key emitters on
++        // every scan. A preserved range loop is resumed first; a genuinely different
++        // selected key ends the old playback generation.
++        public void Reactivate()
++        {
++            if (!initialized || !isActiveAndEnabled)
++                return;
++            if (billboard == null)
++                billboard = GetComponent<Billboard>();
++            if (!IsWithinPlaybackRange())
++            {
++                if (inPlaybackRange)
++                {
++                    inPlaybackRange = false;
++                    SuspendPlaybackForRange();
++                }
++
++                return;
++            }
++
++            inPlaybackRange = true;
++            if (!ResumePlaybackFromRange())
++                EnsureLoopPlayback();
++            inPlaybackRange = true;
+             string targetKey = currentKey;
+-
+             if (SpriteSoundManager.Instance != null)
+             {
+-                if (isMusician)
+-                    targetKey = SpriteSoundManager.Instance.PickRandomMusicianTrack(baseKey);
+-                else if (isRandomized && !audioSource.isPlaying)
++                if (!isMusician && isRandomized && !audioSource.isPlaying && !playlistRoutineActive)
++                {
+                     targetKey = SpriteSoundManager.Instance.PickRandomVariant(baseKey);
+-            }
+-
+-            // Sync Check: If keys match, do not restart
+-            bool isCorrectSong = (targetKey == currentKey);
+-            
+-            if (!isCorrectSong || (!audioSource.isPlaying && loop))
+-            {
++                }
++            }
++
++            if (targetKey != currentKey)
++            {
++                StopPlayback();
+                 currentKey = targetKey;
+-                StopAllCoroutines();
+-                if (audioSource.isPlaying) audioSource.Stop();
+-                
+-                if (loop) StartCoroutine(PlaylistCoroutine(currentKey));
+-            }
+-        }
+-
+-        IEnumerator PlaylistCoroutine(string startKey) 
++                inPlaybackRange = true;
++            }
++
++            EnsureLoopPlayback();
++        }
++
++        // Load the chosen clip safely, then run fixed-loop or playlist playback.
++        // Loading may take several frames, so check the generation again afterward.
++        // A failed or missing clip waits before retrying instead of spinning every frame.
++        // If loading finishes during game pause, keep waiting without discarding the
++        // session. Normal loops start at zero once and hand repetition to Unity.
++        // Randomized playlists choose a new variant after completion. Musicians use
++        // SpriteSoundEnsembles instead. A pause must not be mistaken for a track ending.
++        // ORIGINAL COMPARISON: The original already assigned audioSource.clip before calling Play for every
++        // playlist mode. An intermediate patch briefly lost that assignment; restoring it
++        // was a regression repair, not a correction to this original. Added generation,
++        // range and pause checks protect when a successfully loaded clip is allowed to start.
++        IEnumerator PlaylistCoroutine(string startKey, int generation)
+         {
+             string playKey = startKey;
+             var mgr = SpriteSoundManager.Instance;
++            if (!PlaybackStillValid(generation))
++                yield break;
+             currentKey = playKey;
+-
+             while (true)
+             {
+-                if (mgr == null) yield break;
+-
+-                // 1. GET CLIP
++                if (mgr == null || !PlaybackStillValid(generation))
++                    yield break;
+                 AudioClip clip = null;
+                 if (!mgr.TryGetCachedClip(playKey, out clip) || clip == null)
+                 {
+@@ -169,6 +574,8 @@
+                         using (UnityWebRequest www = UnityWebRequestMultimedia.GetAudioClip("file://" + path, AudioType.WAV))
+                         {
+                             yield return www.SendWebRequest();
++                            if (!PlaybackStillValid(generation))
++                                yield break;
+                             if (!www.isNetworkError && !www.isHttpError)
+                             {
+                                 clip = DownloadHandlerAudioClip.GetContent(www);
+@@ -178,140 +585,204 @@
+                     }
+                 }
+ 
+-                if (clip != null) 
+-                {
++                if (!PlaybackStillValid(generation))
++                    yield break;
++                if (clip == null)
++                {
++                    yield return new WaitForSeconds(1.0f);
++                    if (!PlaybackStillValid(generation))
++                        yield break;
++                    continue;
++                }
++
++                while (PlaybackStillValid(generation) && (pausedByManager || Time.timeScale < 0.01f))
++                    yield return null;
++                if (!PlaybackStillValid(generation))
++                    yield break;
++                if (!isMusician && !isRandomized)
++                {
++                    if (audioSource.isPlaying && audioSource.clip == clip && audioSource.loop)
++                    {
++                        yield break;
++                    }
++
+                     audioSource.clip = clip;
+-                    
+-                    if (!isMusician && !isRandomized)
+-                    {
+-                        audioSource.loop = true;
+-                        audioSource.time = 0f;
+-                        audioSource.Play();
+-                        yield break; 
+-                    }
+-
+-                    // --- GLOBAL SYNC LOGIC ---
+-                    if (isMusician)
+-                    {
+-                        // Calculate how far into the song the "Global Band" is
+-                        double startTime = mgr.MusicianStartTime;
+-                        double now = AudioSettings.dspTime;
+-                        float seekTime = (float)(now - startTime);
+-
+-                        // If the global band finished this song while we were loading...
+-                        if (seekTime >= clip.length)
+-                        {
+-                            // If I'm the first to notice, clear the global track
+-                            string suffix = playKey.Replace(baseKey + "-", "");
+-                            if (mgr.CurrentSongForMusicians == suffix)
+-                            {
+-                                mgr.ResetMusicianTrack();
+-                            }
+-                            
+-                            // Pick the NEW song (this will reset MusicianStartTime to NOW)
+-                            playKey = mgr.PickRandomMusicianTrack(baseKey);
+-                            
+-                            // Loop immediately to load the new clip
+-                            continue; 
+-                        }
+-
+-                        // Perfect Sync: Jump exactly to where the band is
+-                        audioSource.time = seekTime;
+-                    }
+-                    else
+-                    {
+-                        audioSource.time = 0f;
+-                    }
+-
+-                    audioSource.loop = false; 
++                    audioSource.loop = true;
++                    if (!PlaybackStillValid(generation))
++                        yield break;
++                    SuspendNativeAnimalAudio();
++                    audioSource.time = 0f;
+                     audioSource.Play();
+-
+-                    // 2. WAIT FOR END
+-                    while (audioSource.isPlaying || !audioSource.enabled)
+-                    {
+-                        yield return new WaitForSeconds(0.5f);
+-                    }
+-
+-                    // 3. PICK NEXT SONG
+-                    if (isMusician)
+-                    {
+-                        string justFinishedSuffix = playKey.Replace(baseKey + "-", "");
+-
+-                        if (mgr.CurrentSongForMusicians == justFinishedSuffix)
+-                        {
+-                            mgr.ResetMusicianTrack();
+-                        }
+-                        
+-                        playKey = mgr.PickRandomMusicianTrack(baseKey);
+-                    }
+-                    else if (isRandomized)
+-                    {
+-                        playKey = mgr.PickRandomVariant(baseKey);
+-                    }
+-
+-                    currentKey = playKey; 
+-                }
+-                else 
+-                {
+-                    yield return new WaitForSeconds(1.0f);
+-                }
+-            }
+-        }
+-
++                    TraceAnimalPlayback("loop-start");
++                    yield break;
++                }
++
++                audioSource.clip = clip;
++                audioSource.time = 0f;
++
++                audioSource.loop = false;
++                SuspendNativeAnimalAudio();
++                audioSource.Play();
++                while (PlaybackStillValid(generation) && (audioSource.isPlaying || pausedByManager || Time.timeScale < 0.01f))
++                {
++                    yield return new WaitForSeconds(0.5f);
++                }
++
++                if (!PlaybackStillValid(generation))
++                    yield break;
++                if (isRandomized)
++                {
++                    playKey = mgr.PickRandomVariant(baseKey);
++                }
++
++                currentKey = playKey;
++            }
++        }
++
++        // Update range, gain, priority, playback readiness, and occlusion periodically.
++        // The sensor manages two boundaries: enter at the fade-tail endpoint, leave
++        // after the additional exit margin. A healthy normal loop pauses on range exit.
++        // Do not force-enable a disabled SSF source as a recovery shortcut.
++        // The visibility probes sample several listener heights/offsets, so one blocked
++        // ray does not automatically mean the whole sound should be muffled.
++        // ORIGINAL COMPARISON: The original disabled the source outside its limit, except in small interiors.
++        // Now all locations use the same entry/exit rules. Established fixed loops pause;
++        // loading/random playlists cancel; musicians stop and later rejoin their group.
++        // Do not re-enable an externally disabled source just because the player is near.
+         void SlowSensorUpdate()
+         {
+-            if (playerTransform == null || audioSource == null || !initialized) return;
+-
++            if (audioSource == null || !initialized || !EnsurePlayerTransform())
++                return;
+             float distance = Vector3.Distance(transform.position, playerTransform.position);
+-            float maxDist = audioSource.maxDistance;
+-
+-            float tailMultiplier = 5.0f; 
+-            float hardSilenceLimit = (audioSource.rolloffMode == AudioRolloffMode.Linear) 
+-                                     ? maxDist 
+-                                     : maxDist * tailMultiplier;
+-
+-            bool isSmallInterior = GameManager.Instance.IsPlayerInside 
+-                                   && !GameManager.Instance.IsPlayerInsideDungeon 
+-                                   && !GameManager.Instance.IsPlayerInsideCastle;
+-
+-            if (!isSmallInterior && distance > hardSilenceLimit + 2.0f)
+-            {
+-                if (audioSource.enabled) audioSource.enabled = false;
+-                return;
+-            }
+-
+-            if (!audioSource.enabled) audioSource.enabled = true;
+-
+-            float targetVolume = originalVolume;
+-            if (distance > maxDist && audioSource.rolloffMode == AudioRolloffMode.Logarithmic)
+-            {
+-                float tailProgress = Mathf.Clamp01((distance - maxDist) / (hardSilenceLimit - maxDist));
+-                float fadeFactor = 1.0f - (tailProgress * tailProgress);
+-                targetVolume = originalVolume * fadeFactor;
+-            }
+-            
+-            if (Mathf.Abs(audioSource.volume - targetVolume) > 0.001f)
+-                audioSource.volume = targetVolume;
+-
+-            Vector3 src = transform.position + Vector3.up * 0.5f; 
++            UpdateVoicePriority(distance);
++            if (SpriteSoundLog.Enabled && Time.realtimeSinceStartup >= nextPlaybackTraceTime)
++            {
++                nextPlaybackTraceTime = Time.realtimeSinceStartup + 1f;
++                TraceAnimalPlayback("sample");
++            }
++
++            float managedVolume = GetDistanceManagedVolume(distance);
++            if (Mathf.Abs(audioSource.volume - managedVolume) > 0.001f)
++            {
++                audioSource.volume = managedVolume;
++            }
++
++            float playbackLimit = playbackSuspendDistance;
++            float exitLimit = playbackLimit + playbackExitHysteresis;
++            bool shouldStop = inPlaybackRange ? distance > exitLimit : distance > playbackLimit;
++            if (shouldStop)
++            {
++                if (inPlaybackRange)
++                {
++                    inPlaybackRange = false;
++                    SuspendPlaybackForRange();
++                }
++
++                return;
++            }
++
++            inPlaybackRange = true;
++            if (!audioSource.isActiveAndEnabled)
++            {
++                inPlaybackRange = false;
++                if (audioSource.isPlaying || playlistRoutineActive || playlistRoutine != null)
++                {
++                    StopPlayback();
++                }
++
++                return;
++            }
++
++            inPlaybackRange = true;
++            if (!ResumePlaybackFromRange())
++                EnsureLoopPlayback();
++            Vector3 src = transform.position + Vector3.up * 0.5f;
+             Vector3 pPos = playerTransform.position;
+             bool isVisible = false;
+-
+-            if (!Physics.Linecast(src, pPos + Vector3.up * 0.5f, wallLayerMask)) isVisible = true;
+-            else if (!Physics.Linecast(src, pPos + Vector3.up * 1.6f, wallLayerMask)) isVisible = true;
+-            else if (!Physics.Linecast(src, pPos + Vector3.up * 1.0f - playerTransform.right * 0.4f, wallLayerMask)) isVisible = true;
+-            else if (!Physics.Linecast(src, pPos + Vector3.up * 1.0f + playerTransform.right * 0.4f, wallLayerMask)) isVisible = true;
++            if (!HasStaticOccluder(src, pPos + Vector3.up * 0.5f))
++            {
++                isVisible = true;
++            }
++            else if (!HasStaticOccluder(src, pPos + Vector3.up * 1.6f))
++            {
++                isVisible = true;
++            }
++            else if (!HasStaticOccluder(src, pPos + Vector3.up * 1.0f - playerTransform.right * 0.4f))
++            {
++                isVisible = true;
++            }
++            else if (!HasStaticOccluder(src, pPos + Vector3.up * 1.0f + playerTransform.right * 0.4f))
++            {
++                isVisible = true;
++            }
+ 
+             targetCutoff = isVisible ? cutoffClear : cutoffMuffled;
+-        }
+-
++            if (!SpriteSoundLog.Enabled) { virtualStateInitialized = false; return; }
++            bool virtualNow = audioSource.isVirtual;
++            if (!virtualStateInitialized || virtualNow != lastVirtualState)
++            {
++                virtualStateInitialized = true;
++                lastVirtualState = virtualNow;
++                TraceAnimalPlayback("voice-change");
++                SpriteSoundLog.Info($"[SpriteSound][Voice] " +
++                $"key={baseKey} " +
++                $"object={gameObject.GetInstanceID()} " +
++                $"virtual={virtualNow} " +
++                $"playing={audioSource.isPlaying} " +
++                $"distance={distance:F2} " +
++                $"maxDistance={audioSource.maxDistance:F2} " +
++                $"volume={audioSource.volume:F3} " +
++                $"priority={audioSource.priority}");
++            }
++        }
++
++        // Test layer-zero geometry, ignoring triggers, billboards, and SSF emitters.
++        // This is a filtering rule, not a guarantee that every remaining collider is
++        // a static wall. The sprite must not block itself, and another animal or flat
++        // should not be mistaken for a solid acoustic barrier.
++        // ORIGINAL COMPARISON: Four raw Linecasts became four filtered multi-hit ray tests. Self-colliders,
++        // triggers and other sound-bearing billboards no longer count as walls. The four
++        // listener heights/offsets and the 1000/22000 Hz smoothing targets are retained.
++        private bool HasStaticOccluder(Vector3 from, Vector3 to)
++        {
++            Vector3 direction = to - from;
++            float distance = direction.magnitude;
++            if (distance <= 0.001f)
++                return false;
++            RaycastHit[] hits = Physics.RaycastAll(from, direction.normalized, distance, wallLayerMask, QueryTriggerInteraction.Ignore);
++            for (int i = 0; i < hits.Length; i++)
++            {
++                Collider col = hits[i].collider;
++                if (col == null)
++                    continue;
++                if (col.transform == transform || col.transform.IsChildOf(transform))
++                {
++                    continue;
++                }
++
++                if (col.GetComponentInParent<Billboard>() != null)
++                    continue;
++                if (col.GetComponentInParent<SpriteSoundEmitter>() != null)
++                    continue;
++                return true;
++            }
++
++            return false;
++        }
++
++        // Smooth the low-pass filter and dispatch sounds when the billboard frame changes.
++        // Distance checks run more slowly, but filter movement runs each frame to
++        // avoid a sudden muffling step. Musicians skip frame one-shots: unrelated
++        // sounds on their source could mask or disrupt the synchronized performance.
+         void Update()
+         {
+-            if (!initialized || !audioSource.enabled) return;
+-
+-            if (billboard == null) {
++            if (!initialized || !inPlaybackRange)
++                return;
++            if (billboard == null)
++            {
+                 billboard = GetComponent<Billboard>();
+-                if (billboard == null) return;
++                if (billboard == null)
++                    return;
+             }
+ 
+             if (Mathf.Abs(lowPassFilter.cutoffFrequency - targetCutoff) > 10f)
+@@ -320,17 +791,20 @@
+             }
+ 
+             int currentFrame = billboard.Summary.CurrentFrame;
+-            if (currentFrame != lastFrame)
++            if (!isMusician && currentFrame != lastFrame)
+             {
+                 CheckFrameTriggers(currentFrame);
+                 lastFrame = currentFrame;
+             }
+         }
+ 
++        // Play configured one-shots for the newly observed animation frame.
++        // Each frame entry supplies a sound key. Variant selection occurs before
++        // loading; this path does not replace or advance the continuous loop playlist.
+         void CheckFrameTriggers(int frame)
+         {
+-            if (frameTriggers == null) return;
+-
++            if (frameTriggers == null)
++                return;
+             for (int i = 0; i < frameTriggers.Count; i++)
+             {
+                 if (frameTriggers[i].frame == frame)
+@@ -343,20 +817,33 @@
+             }
+         }
+ 
++        // Load/cache a frame sound and play it only while its generation remains valid.
++        // Frame-triggered loads need the same stale-work protection as loops.
++        // Stopping the playlist alone does not cancel these independent coroutines,
++        // so checks after loading and before PlayOneShot remain essential.
++        // Known boundary: the generation check protects identity/range/lifecycle, not
++        // game pause. Unlike PlaylistCoroutine, this path does not wait for an unpause
++        // after its load completes. Do not describe the loop pause fix as covering every
++        // frame-triggered sound. Musicians skip frame triggers in Update altogether.
+         IEnumerator PlayOneShot(string key)
+         {
++            int generation = playbackGeneration;
++            if (!PlaybackStillValid(generation))
++                yield break;
+             var mgr = SpriteSoundManager.Instance;
+-            if (mgr == null) yield break;
+-
++            if (mgr == null)
++                yield break;
+             AudioClip clip = null;
+             if (!mgr.TryGetCachedClip(key, out clip) || clip == null)
+             {
+                 string path = mgr.BuildFullPathForKey(key);
+-                if (!System.IO.File.Exists(path)) yield break;
+-
++                if (!System.IO.File.Exists(path))
++                    yield break;
+                 using (UnityWebRequest www = UnityWebRequestMultimedia.GetAudioClip("file://" + path, AudioType.WAV))
+                 {
+                     yield return www.SendWebRequest();
++                    if (!PlaybackStillValid(generation))
++                        yield break;
+                     if (!www.isNetworkError && !www.isHttpError)
+                     {
+                         clip = DownloadHandlerAudioClip.GetContent(www);
+@@ -364,9 +851,121 @@
+                     }
+                 }
+             }
+-            if (clip != null) audioSource.PlayOneShot(clip);
+-        }
+-
+-        public void SetPaused(bool p) { if(audioSource) { if(p) audioSource.Pause(); else audioSource.UnPause(); } }
++
++            if (clip != null && PlaybackStillValid(generation))
++                audioSource.PlayOneShot(clip);
++        }
++
++        // Gradually reduce source importance near the suspension radius.
++        // Lower numbers mean stronger preference in Unity. This changes scheduling
++        // priority, not clip volume, and keeps distant SSF voices from having the same
++        // importance as nearby ones.
++        private void UpdateVoicePriority(float distance)
++        {
++            if (audioSource == null || effectiveAudioDistance <= 0.01f)
++                return;
++            float normalizedDistance = Mathf.Clamp01(distance / playbackSuspendDistance);
++            float priorityBlend = Mathf.InverseLerp(ssfPriorityFadeStart, 1.0f, normalizedDistance);
++            int desiredPriority = Mathf.RoundToInt(Mathf.Lerp(ssfNearPriority, ssfFarPriority, priorityBlend));
++            if (audioSource.priority != desiredPriority)
++                audioSource.priority = desiredPriority;
++        }
++
++        // Apply the game volume slider and the extra logarithmic fade tail.
++        // Within effectiveAudioDistance, return config volume times SoundVolume;
++        // Unity handles ordinary 3D attenuation there. Only beyond that point does
++        // SSF fade the remainder to zero. Linear sources do not need this extra tail.
++        // ORIGINAL COMPARISON: The original multiplied config volume by its own quadratic tail, without the
++        // DFU Sound slider. The patch applies SoundVolume and a smooth outer tail after
++        // Unity's expanded logarithmic range. This changes audible reach and loudness;
++        // it is not merely a safer way to stop an otherwise identical attenuation curve.
++        private float GetDistanceManagedVolume(float distance)
++        {
++            float baseVolume = originalVolume * DaggerfallUnity.Settings.SoundVolume;
++            if (audioSource == null || audioSource.rolloffMode != AudioRolloffMode.Logarithmic)
++            {
++                return baseVolume;
++            }
++
++            if (distance <= effectiveAudioDistance)
++                return baseVolume;
++            if (distance >= playbackSuspendDistance)
++                return 0f;
++            float tailProgress = Mathf.InverseLerp(effectiveAudioDistance, playbackSuspendDistance, distance);
++            float tailGain = 1.0f - Mathf.SmoothStep(0.0f, 1.0f, tailProgress);
++            return baseVolume * tailGain;
++        }
++
++        // Record animal lifecycle and cursor information without adding stack traces.
++        // rt is runtime wall-clock time, not video time; dsp is the audio clock.
++        // Compare object and generation before comparing sample or clipTime. An equal
++        // sample at pause and resume shows the position was preserved. A backward
++        // cursor near the end may be a normal wrap, not a restart. Initial virtual
++        // state alone is not evidence of lost audio. Distant idle samples are skipped.
++        // The unified build retains this method, but the first guard skips all
++        // sampling/formatting work when diagnostics are disabled.
++        private void TraceAnimalPlayback(string reason)
++        {
++            if (!SpriteSoundLog.Enabled) return;
++            if (string.IsNullOrEmpty(baseKey) || !baseKey.StartsWith("201_") || audioSource == null)
++                return;
++            AudioClip clip = audioSource.clip;
++            float distance = playerTransform != null ? Vector3.Distance(transform.position, playerTransform.position) : -1f;
++            if (reason == "sample" && !audioSource.isPlaying && (distance < 0f || distance > playbackSuspendDistance + playbackExitHysteresis))
++                return;
++            SpriteSoundLog.Info("[SpriteSound][Playback] " +
++                $"event={reason} rt={Time.realtimeSinceStartup:F3} dsp={AudioSettings.dspTime:F3} " +
++                $"frame={Time.frameCount} key={baseKey} object={gameObject.GetInstanceID()} " +
++                $"generation={playbackGeneration} playing={audioSource.isPlaying} " +
++                $"virtual={audioSource.isVirtual} active={isActiveAndEnabled} " +
++                $"sourceActive={audioSource.isActiveAndEnabled} range={inPlaybackRange} " +
++                $"source={audioSource.GetInstanceID()} nativeSuppressed={nativeAnimalSuppressed} " +
++                $"rangePaused={pausedByRange} managerPaused={pausedByManager} " +
++                $"routine={playlistRoutineActive} timeScale={Time.timeScale:F3} " +
++                $"clipTime={(clip != null ? audioSource.time : -1f):F3} " +
++                $"sample={(clip != null ? audioSource.timeSamples : -1)} " +
++                $"length={(clip != null ? clip.length : 0f):F3} " +
++                $"distance={distance:F2} volume={audioSource.volume:F3} " +
++                $"priority={audioSource.priority} pitch={audioSource.pitch:F3} " +
++                $"cutoff={(lowPassFilter != null ? lowPassFilter.cutoffFrequency : -1f):F0}");
++        }
++
++        // Pause active audio and resume only the sessions this manager paused.
++        // Range-paused sources must stay paused after a menu closes. Record a manager
++        // pause only for a playing source; on resume require an active source, a clip,
++        // and an in-range session. Startup and playlist guards cover asynchronous work
++        // that crosses the pause boundary.
++        // This method governs ordinary sources only. Musicians return immediately so
++        // the conductor can save one group cursor and reschedule all parts together.
++        // Never use a logging flag as a condition for Pause, UnPause, Stop or Play.
++        // ORIGINAL COMPARISON: Pause/UnPause originally applied unconditionally to the source. Ordinary
++        // sources now track whether the manager actually paused them and whether range
++        // still allows resume. Musician pause is handled once by the group conductor.
++        public void SetPaused(bool p)
++        {
++            if (isMusician) return; // The conductor freezes and reschedules the whole band.
++            if (audioSource == null)
++                return;
++            if (p)
++            {
++                if (audioSource.isPlaying)
++                {
++                    audioSource.Pause();
++                    pausedByManager = true;
++                    TraceAnimalPlayback("manager-pause");
++                }
++            }
++            else
++            {
++                if (!pausedByManager)
++                    return;
++                pausedByManager = false;
++                if (!pausedByRange && inPlaybackRange && audioSource.clip != null && audioSource.isActiveAndEnabled)
++                {
++                    audioSource.UnPause();
++                    TraceAnimalPlayback("manager-resume");
++                }
++            }
++        }
+     }
+-}
+\ No newline at end of file
++}
+--- /dev/null
++++ 1.4.3/SpriteSoundEnsembles.cs
+@@ -0,0 +1,362 @@
++// PATCH ADDITION: replaces the supplied original source's global song selection and
++// per-emitter musician coroutine. One group decides when a song changes, so a
++// shorter part or late arrival cannot independently switch the whole performance.
++// The expected result is shared song identity and scheduled start/cursor values.
++// This is timing coordination, not audio editing: matching names and duration
++// cannot guarantee matching tempo, leading silence, or musical arrangement.
++// The earlier tests showed one approximately 63 ms Tavern offset; scheduling
++// logs alone do not prove that issue is resolved. Keep actual playback evidence.
++// Provenance: compared with the user-supplied original files; see SOURCE-CHANGES.md.
++
++// One conductor per nearby band, with optional diagnostic logging.
++// The conductor chooses the song, waits for every part, and supplies a shared
++// audio-clock start. Emitters still own their individual volume and 3D placement.
++// It never changes DFU music, the listener, or another mod's AudioSource.
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using UnityEngine;
++using UnityEngine.Networking;
++
++namespace SpriteSoundFramework
++{
++    internal sealed class SpriteSoundEnsembles
++    {
++        const double Lead = 0.15;       // Give the audio engine time to queue each part.
++        const double Settle = 0.75;     // Let a discovery scan finish finding the stage.
++        const double LengthTolerance = 0.10; // Reject unequal arrangements, not tiny WAV padding.
++        readonly SpriteSoundManager manager;
++        readonly Dictionary<string, Band> bands = new Dictionary<string, Band>();
++        double nextDiscovery;
++
++        // A Band is one live group's notebook, not a scene object or save-game record.
++        // Keys remembers each member's identity when the group formed. Started remembers
++        // only sources we scheduled, so cleanup never stops an unrelated replacement.
++        // Clips is keyed by base key: two copies of one musician share the same decoded
++        // part. Rejected lasts until regroup/reset, preventing endless bad-file retries.
++        // Blocked groups remain silent; they do not choose incompatible solo fallbacks.
++        sealed class Band
++        {
++            internal string Id, Song, PreviousSong;
++            internal List<SpriteSoundEmitter> Members;
++            internal Dictionary<SpriteSoundEmitter, string> Keys;
++            internal List<string> Songs;
++            internal readonly HashSet<string> Rejected = new HashSet<string>();
++            internal readonly Dictionary<string, AudioClip> Clips = new Dictionary<string, AudioClip>();
++            internal readonly Dictionary<SpriteSoundEmitter, Start> Started = new Dictionary<SpriteSoundEmitter, Start>();
++            internal UnityWebRequest Request;
++            internal string LoadingKey;
++            internal double ReadyAfter, LoadBegan, Duration, StartDsp, Offset, NextTrace;
++            internal bool Timeline, Paused, Blocked, Invalid;
++        }
++
++        // A start ticket is the emitter's generation after scheduling. If range or
++        // lifecycle handling stops that emitter, its changed ticket tells us to rejoin.
++        // Dsp also prevents a queued-but-not-yet-started source from looking like a fault.
++        sealed class Start
++        {
++            internal int Ticket;
++            internal double Dsp;
++        }
++
++        internal SpriteSoundEnsembles(SpriteSoundManager manager) { this.manager = manager; }
++
++        // This runs every frame, even while the game is paused. DSP time measures
++        // sound playback, independent of fast travel's accelerated game clock.
++        internal void Tick(IEnumerable<SpriteSoundEmitter> emitters, bool paused)
++        {
++            double now = AudioSettings.dspTime;
++            if (Time.realtimeSinceStartup >= nextDiscovery)
++            {
++                nextDiscovery = Time.realtimeSinceStartup + 0.5;
++                Discover(emitters, now);
++            }
++            foreach (Band band in bands.Values)
++            {
++                // Do not let a destroyed or re-purposed sprite finish an old request.
++                if (band.Invalid) continue;
++                if (band.Members.Any(m => m == null || !m.EnsembleMember || m.Key != band.Keys[m]))
++                {
++                    Retire(band, "member-invalid");
++                    band.Invalid = true;
++                    nextDiscovery = 0;
++                    continue;
++                }
++                TickBand(band, now, paused);
++            }
++        }
++
++        // Deterministic, complete-link grouping: every pair must be close enough.
++        // This avoids a chain of musicians joining stages across an entire town.
++        // Distance cannot recognize walls; authors can use labels or smaller radii.
++        // ORIGINAL COMPARISON: The original treated all musicians as one global band and trusted matching
++        // suffixes without checking every member's files. Groups now form locally and
++        // intersect available suffixes. A missing part can silence a group instead of
++        // letting it improvise an unrelated song; use blocked/rejected logs to explain why.
++        void Discover(IEnumerable<SpriteSoundEmitter> emitters, double now)
++        {
++            var clusters = new List<List<SpriteSoundEmitter>>();
++            foreach (var member in emitters.Where(e => e != null && e.EnsembleMember).OrderBy(e => e.GetInstanceID()))
++            {
++                var cluster = clusters.FirstOrDefault(c => c.All(other =>
++                    other.EnsembleScene == member.EnsembleScene && other.EnsembleLabel == member.EnsembleLabel &&
++                    Vector3.Distance(other.transform.position, member.transform.position) <= Math.Min(other.EnsembleRadius, member.EnsembleRadius)));
++                if (cluster == null) { cluster = new List<SpriteSoundEmitter>(); clusters.Add(cluster); }
++                cluster.Add(member);
++            }
++            // Stable membership keeps the same Band and timeline. Adding, removing,
++            // or changing a member creates a fresh band and settling delay. Merely
++            // walking out of earshot does not change this list. This greedy grouping
++            // follows sorted instance IDs; it is not a designer-authored stage map.
++            var desired = new Dictionary<string, List<SpriteSoundEmitter>>();
++            foreach (var cluster in clusters)
++            {
++                string signature = string.Join(";", cluster.Select(m => m.GetInstanceID() + ":" + m.Key).ToArray());
++                desired.Add(signature, cluster);
++            }
++            foreach (string id in bands.Keys.ToArray())
++                if (!desired.ContainsKey(id) || bands[id].Invalid)
++                {
++                    Retire(bands[id], "regroup");
++                    bands.Remove(id);
++                }
++            foreach (var pair in desired)
++            {
++                if (bands.ContainsKey(pair.Key)) continue;
++                var common = new HashSet<string>(manager.MusicianSongs(pair.Value[0].Key), StringComparer.Ordinal);
++                foreach (var member in pair.Value.Skip(1)) common.IntersectWith(manager.MusicianSongs(member.Key));
++                var band = new Band { Id = pair.Key, Members = pair.Value,
++                    Keys = pair.Value.ToDictionary(m => m, m => m.Key),
++                    Songs = common.OrderBy(s => s, StringComparer.Ordinal).ToList(), ReadyAfter = now + Settle };
++                bands.Add(pair.Key, band);
++                if (SpriteSoundLog.Enabled) Log(band, "formed", "commonSongs=" + string.Join(",", band.Songs.ToArray()));
++                foreach (var member in band.Members)
++                    if (SpriteSoundLog.Enabled) Log(band, "member", "id=" + member.GetInstanceID() + " key=" + member.Key + " label=" + member.EnsembleLabel + " radius=" + member.EnsembleRadius);
++            }
++        }
++
++        // Order matters: freeze on pause, finish pending file work, select/load all
++        // parts, then establish a timeline and schedule eligible members. Diagnostics
++        // come last and cannot control those decisions. Disabling logs must preserve
++        // these same state transitions. Group cursor = saved offset + elapsed audio time.
++        // Pause saves that cursor and removes scheduled/playing sources. Resume gives
++        // all audible parts a fresh shared start while retaining their song position.
++        void TickBand(Band band, double now, bool paused)
++        {
++            if (paused != band.Paused)
++            {
++                if (paused)
++                {
++                    if (band.Timeline) band.Offset = Position(band, now);
++                    StopSources(band);
++                    band.Timeline = false;
++                }
++                band.Paused = paused;
++                if (SpriteSoundLog.Enabled) Log(band, paused ? "pause" : "resume", "song=" + band.Song + " cursor=" + band.Offset.ToString("F3"));
++            }
++            // Complete a request even during pause, but do not schedule any sound.
++            if (band.Request != null && !FinishLoad(band)) return;
++            if (paused || band.Blocked || now < band.ReadyAfter) return;
++            bool audible = band.Members.Any(m => m.EnsembleAudible);
++
++            if (band.Timeline && Position(band, now) >= band.Duration)
++            {
++                if (SpriteSoundLog.Enabled) Log(band, "song-end", "song=" + band.Song);
++                ClearSong(band);
++            }
++            // A band that cannot be heard does not load its next song. Its current
++            // timeline still advances, allowing a returning listener to join mid-song.
++            if (!audible) { StopSources(band); return; }
++            if (band.Song == null)
++            {
++                var choices = band.Songs.Where(s => !band.Rejected.Contains(s)).ToList();
++                if (choices.Count == 0)
++                {
++                    band.Blocked = true;
++                    if (SpriteSoundLog.Enabled) Log(band, "blocked", "No playable shared song. Check suffixes, WAV loads and equal durations; no independent fallback.");
++                    return;
++                }
++                if (choices.Count > 1) choices.Remove(band.PreviousSong);
++                band.Song = choices[UnityEngine.Random.Range(0, choices.Count)];
++                if (SpriteSoundLog.Enabled) Log(band, "selected", "song=" + band.Song + " choices=" + choices.Count);
++            }
++            foreach (string key in band.Keys.Values.Distinct())
++            {
++                if (band.Clips.ContainsKey(key)) continue;
++                string track = key + "-" + band.Song;
++                AudioClip clip;
++                if (manager.TryGetCachedClip(track, out clip) && clip != null)
++                {
++                    band.Clips.Add(key, clip);
++                    continue;
++                }
++                try
++                {
++                    band.Request = UnityWebRequestMultimedia.GetAudioClip(new Uri(manager.BuildFullPathForKey(track)).AbsoluteUri, AudioType.WAV);
++                    band.LoadingKey = key;
++                    band.LoadBegan = Time.realtimeSinceStartup;
++                    band.Request.SendWebRequest();
++                    if (SpriteSoundLog.Enabled) Log(band, "load", "track=" + track);
++                }
++                catch (Exception ex) { RejectSong(band, "load setup: " + ex.Message); }
++                return;
++            }
++            // Every required part is now cached. Near-equal lengths may only differ
++            // in export padding, but length alone cannot verify their musical content.
++            // The shortest part sets the transition boundary; longer tails can be cut.
++            // This first-start barrier is not gapless preloading of the following song.
++            if (!band.Timeline)
++            {
++                double shortest = band.Clips.Values.Min(c => (double)c.samples / c.frequency);
++                double longest = band.Clips.Values.Max(c => (double)c.samples / c.frequency);
++                if (shortest <= Lead || longest - shortest > LengthTolerance)
++                {
++                    RejectSong(band, "duration mismatch min=" + shortest.ToString("F4") + " max=" + longest.ToString("F4"));
++                    return;
++                }
++                band.Duration = shortest;
++                if (band.Offset >= shortest) { ClearSong(band); return; }
++                band.StartDsp = now + Lead;
++                band.Timeline = true;
++                if (SpriteSoundLog.Enabled) Log(band, "timeline", "song=" + band.Song + " dsp=" + band.StartDsp.ToString("F6") + " cursor=" + band.Offset.ToString("F3") + " duration=" + shortest.ToString("F3"));
++            }
++            foreach (var member in band.Members)
++            {
++                Start start;
++                if (!member.EnsembleAudible)
++                {
++                    if (band.Started.Remove(member)) member.StopEnsemble();
++                    continue;
++                }
++                bool assigned = band.Started.TryGetValue(member, out start);
++                if (assigned && start.Ticket == member.EnsembleTicket && (now < start.Dsp + 0.1 || member.EnsembleSource.isPlaying)) continue;
++                // New arrivals and unexpectedly stopped voices use the same song
++                // cursor; they cannot choose a song or advance the band's playlist.
++                double at = Math.Max(now + Lead, band.StartDsp);
++                double cursor = Position(band, at);
++                if (cursor >= band.Duration) continue;
++                member.ScheduleEnsemble(band.Clips[member.Key], member.Key + "-" + band.Song, at, cursor);
++                band.Started[member] = new Start { Ticket = member.EnsembleTicket, Dsp = at };
++                if (SpriteSoundLog.Enabled) Log(band, assigned ? "recover" : "scheduled", "id=" + member.GetInstanceID() + " song=" + band.Song + " dsp=" + at.ToString("F6") + " cursor=" + cursor.ToString("F3"));
++            }
++            // Read cursor differences only for diagnostics. Do not repeatedly seek
++            // playing clips to chase small sample-reporting differences: that could
++            // introduce audible skips. A persistent offset needs investigation.
++            // 0.0 ms is rounded logged state, not proof of sample-perfect speaker output.
++            if (SpriteSoundLog.Enabled && now >= band.NextTrace)
++            {
++                band.NextTrace = now + 10;
++                foreach (var pair in band.Started)
++                {
++                    if (now < pair.Value.Dsp) continue;
++                    var source = pair.Key.EnsembleSource;
++                    double cursor = source.clip != null ? (double)source.timeSamples / source.clip.frequency : 0;
++                    if (SpriteSoundLog.Enabled) Log(band, "sample", "id=" + pair.Key.GetInstanceID() + " song=" + band.Song + " playing=" + source.isPlaying + " virtual=" + source.isVirtual + " driftMs=" + ((cursor - Position(band, now)) * 1000).ToString("F1"));
++                }
++            }
++        }
++
++        // Before the scheduled start, elapsed time is zero. This prevents a negative
++        // seek when pause occurs during the 150 ms lead-in. Offset is kept through a
++        // pause, but a new song resets it. Do not substitute accelerated game time here.
++        static double Position(Band band, double now) { return band.Offset + Math.Max(0, now - band.StartDsp); }
++
++        // One request per band loads missing parts in sequence. A completed request
++        // may be cached during pause, but scheduling waits for TickBand's pause gate.
++        // Timeout uses real elapsed time so pausing cannot leave a broken request stuck.
++        // The cache is shared; disposing the request does not unload a successful clip.
++        bool FinishLoad(Band band)
++        {
++            if (!band.Request.isDone)
++            {
++                if (Time.realtimeSinceStartup - band.LoadBegan > 15) RejectSong(band, "load timeout");
++                return false;
++            }
++            try
++            {
++                if (band.Request.isNetworkError || band.Request.isHttpError)
++                { RejectSong(band, "load failed: " + band.Request.error); return false; }
++                AudioClip clip = DownloadHandlerAudioClip.GetContent(band.Request);
++                if (clip == null || clip.samples <= 0 || clip.frequency <= 0)
++                { RejectSong(band, "empty or invalid WAV"); return false; }
++                manager.CacheClip(band.LoadingKey + "-" + band.Song, clip);
++                band.Clips[band.LoadingKey] = clip;
++                DisposeLoad(band);
++                return true;
++            }
++            catch (Exception ex) { RejectSong(band, "decode failed: " + ex.Message); return false; }
++        }
++
++        // A load or duration failure rejects the song for the entire band. Delay one
++        // second before considering another choice, then eventually report blocked if
++        // all choices fail. The delay and rejection set prevent tight error/retry loops.
++        // Fixing files on disk requires a restart to refresh the manager's file index.
++        void RejectSong(Band band, string reason)
++        {
++            if (SpriteSoundLog.Enabled) Log(band, "rejected", "song=" + band.Song + " reason=" + reason);
++            band.Rejected.Add(band.Song);
++            ClearSong(band);
++            band.ReadyAfter = AudioSettings.dspTime + 1;
++        }
++
++        // Cancel unfinished work before releasing its request. This is also called
++        // on regroup and transitions, so an old request cannot schedule new-world audio.
++        // A null request is normal for cache hits and already completed loads.
++        static void DisposeLoad(Band band)
++        {
++            if (band.Request == null) return;
++            if (!band.Request.isDone) band.Request.Abort();
++            band.Request.Dispose();
++            band.Request = null;
++        }
++
++        // Stop only still-owned musician sources. A sprite that has changed to an
++        // animal may already have new playback, and its lifecycle handled the old stop.
++        // Clear the tickets even for destroyed members; Unity may report them as null.
++        static void StopSources(Band band)
++        {
++            foreach (var member in band.Started.Keys)
++                // A new identity may already have its own non-musician playback.
++                if (member != null && member.EnsembleMember && member.Key == band.Keys[member]) member.StopEnsemble();
++            band.Started.Clear();
++        }
++
++        // Clear this song's source tickets and local clip references, not the shared
++        // manager cache. Remember the previous suffix to avoid immediate repeats when
++        // another compatible choice exists. A one-song band necessarily repeats itself.
++        static void ClearSong(Band band)
++        {
++            StopSources(band);
++            DisposeLoad(band);
++            band.PreviousSong = band.Song;
++            band.Song = null;
++            band.Clips.Clear();
++            band.Timeline = false;
++            band.Offset = 0;
++        }
++
++        // The guard here protects callers that do not need formatted details; the
++        // call-site guards avoid building diagnostic strings for regular hot paths.
++        // Band IDs are run-local component IDs plus keys, not persistent NPC identities.
++        static void Log(Band band, string action, string details)
++        {
++            if (!SpriteSoundLog.Enabled) return;
++            SpriteSoundLog.Info("[SpriteSound][Ensemble] event=" + action + " band=" + band.Id + " " + details);
++        }
++
++        // Retirement means the group no longer owns playback, not necessarily an
++        // error. Streaming, member disable, regroup and world transitions all reach here.
++        // member-invalid followed by regroup can log retirement twice; cleanup is safe.
++        static void Retire(Band band, string reason) { Log(band, "retired", reason); ClearSong(band); }
++
++        // Transitions retire every band's work before the next discovery pass. The
++        // manager retains its reusable clip cache. Logger on/off changes never call this;
++        // resetting bands to change diagnostics would interrupt the player's audio.
++        internal void Reset(string reason)
++        {
++            foreach (Band band in bands.Values) Retire(band, reason);
++            bands.Clear();
++            nextDiscovery = 0;
++        }
++    }
++}
+--- /dev/null
++++ 1.4.3/SpriteSoundHarmonyBootstrap.cs
+@@ -0,0 +1,200 @@
++// 1.4.2: Daggerfall.Harmony owns loading Harmony. This class owns only SSF startup.
++// The supported provider creates an active SubModule in Init and clears patches
++// synchronously in SubModule.Start. IsReady is not set by that provider, so waiting
++// on its IsReady would never finish. Instead, require its active component BEFORE
++// yielding one frame. Unity runs Start before that component's first Update; the
++// next coroutine continuation is after the active component's Start opportunity.
++// This contract must be reviewed if the provider changes to asynchronous cleanup.
++using System;
++using System.Collections;
++using DaggerfallWorkshop.Game.Utility.ModSupport;
++using UnityEngine;
++
++namespace SpriteSoundFramework
++{
++    public sealed class SpriteSoundHarmonyBootstrap : MonoBehaviour
++    {
++        public const string DependencyName = "daggerfall.harmony";
++        private static SpriteSoundHarmonyBootstrap instance;
++        private Mod owner;
++        private bool ownsSession;
++        private bool enteredPatchHelper;
++        public static bool IsRunning { get { return instance != null; } }
++
++        public void Configure(Mod mod)
++        {
++            owner = mod;
++            instance = this;
++            ownsSession = true;
++        }
++
++        // Keep this class free of Harmony types. Missing dependencies should reach
++        // an ordinary error message, not fail while the entry point is being JITed.
++        public IEnumerator Start()
++        {
++            Mod dependency;
++            MonoBehaviour provider;
++            string error;
++            if (!TryProvider(out dependency, out provider, out error))
++            {
++                Fail(error);
++                yield break;
++            }
++
++            SpriteSoundLog.Info("[SpriteSound][Harmony] dependency=" + dependency.FileName +
++                " modVersion=" + dependency.ModInfo.ModVersion + " stage=waiting-for-Start");
++            yield return null;
++            if (!StillActive(dependency, provider, out error))
++            {
++                Fail(error);
++                yield break;
++            }
++
++            // The separately compiled patch helper is entered only after the
++            // dependency checks. Catch assembly-resolution and patch failures here.
++            enteredPatchHelper = true;
++            bool installed = false;
++            try { installed = SpriteSound_NPCFRPatch.Init(dependency); }
++            catch (Exception ex) { SpriteSoundLog.Error("[SpriteSound][Harmony] " + ex); }
++            if (!installed)
++            {
++                Fail("Cannot install hooks. Check the preceding error and verify Daggerfall.Harmony.");
++                yield break;
++            }
++
++            // A second frame catches startup code which clears our hooks after
++            // installation. Do not automatically fight another mod by repatching.
++            yield return null;
++            if (!StillActive(dependency, provider, out error))
++            {
++                Fail(error);
++                yield break;
++            }
++            bool retained = false;
++            try { retained = SpriteSound_NPCFRPatch.VerifyInstalled(); }
++            catch (Exception ex) { SpriteSoundLog.Error("[SpriteSound][Harmony] " + ex); }
++            if (!retained)
++            {
++                Fail("SSF hooks did not survive startup. Check for other mods clearing patches.");
++                yield break;
++            }
++
++            gameObject.AddComponent<SpriteSoundHook>();
++            owner.IsReady = true;
++            SpriteSoundLog.Info("[SpriteSound][Harmony] stage=ready hooks-retained=true; discovery started.");
++        }
++
++        // A component can disappear or be replaced during either frame wait.
++        // Check the same mod and component at both boundaries before proceeding.
++        private bool StillActive(Mod expected, MonoBehaviour component, out string error)
++        {
++            Mod current;
++            MonoBehaviour active;
++            if (!TryProvider(out current, out active, out error)) return false;
++            if (ReferenceEquals(current, expected) && active == component) return true;
++            error = "Provider changed during startup. Enable one Daggerfall.Harmony and restart.";
++            return false;
++        }
++
++        private bool TryProvider(out Mod dependency, out MonoBehaviour active, out string error)
++        {
++            dependency = null;
++            active = null;
++            try
++            {
++                if (!TryGetDependency(out dependency, out error)) return false;
++                Type type = dependency.GetCompiledType("Daggerfall.Harmony.SubModule");
++                if (type == null || !typeof(MonoBehaviour).IsAssignableFrom(type))
++                {
++                    error = "Missing supported SubModule. Verify the Daggerfall.Harmony package.";
++                    return false;
++                }
++                foreach (var component in UnityEngine.Object.FindObjectsOfType(type))
++                {
++                    var candidate = component as MonoBehaviour;
++                    if (candidate == null || !candidate.isActiveAndEnabled) continue;
++                    if (active != null)
++                    {
++                        error = "Multiple active Harmony providers. Enable just one and restart.";
++                        return false;
++                    }
++                    active = candidate;
++                }
++                if (active != null) return true;
++                error = "Harmony component inactive. Enable the provider before SSF and restart.";
++            }
++            catch (Exception ex)
++            {
++                error = "Cannot inspect provider. Verify dependency files. " + ex.Message;
++            }
++            return false;
++        }
++
++        private bool TryGetDependency(out Mod dependency, out string error)
++        {
++            dependency = null;
++            error = null;
++            if (owner == null || ModManager.Instance == null)
++            {
++                error = "DFU mod startup context unavailable. Restart DFU and verify the mod list.";
++                return false;
++            }
++            // GetMod(string) searches the display title. DFU dependencies instead
++            // use FileName (without .dfmod); mirror that exact matching rule.
++            foreach (var mod in ModManager.Instance.GetAllMods())
++            {
++                if (mod == null || !mod.Enabled || mod.FileName != DependencyName) continue;
++                if (dependency != null)
++                {
++                    error = "Multiple enabled daggerfall.harmony mods. Keep one provider enabled.";
++                    return false;
++                }
++                dependency = mod;
++            }
++            if (dependency == null || !dependency.Enabled)
++            {
++                error = "Install and enable daggerfall.harmony.dfmod before Reverberated.";
++                return false;
++            }
++            if (dependency.LoadPriority >= owner.LoadPriority)
++            {
++                error = "Place daggerfall.harmony above Reverberated in the load order.";
++                return false;
++            }
++            Version version;
++            if (!Version.TryParse(dependency.ModInfo.ModVersion, out version) ||
++                version < new Version(2, 4, 2, 2))
++            {
++                error = "Use Daggerfall.Harmony 2.4.2.2 or later; its loaded library is checked separately.";
++                return false;
++            }
++            return true;
++        }
++
++        private void Fail(string reason)
++        {
++            if (owner != null) owner.IsReady = false;
++            // Errors remain visible in Unity's normal log with SSF logging off.
++            SpriteSoundLog.Error("[SpriteSound][Harmony] startup failed: " + reason);
++            if (enteredPatchHelper) ReleaseHooks();
++        }
++
++        // Avoid asking the runtime to resolve any Harmony code on an early
++        // dependency failure. Only a startup that reached Init can own hooks.
++        private void ReleaseHooks()
++        {
++            enteredPatchHelper = false;
++            try { SpriteSound_NPCFRPatch.Shutdown(); }
++            catch (Exception ex) { SpriteSoundLog.Error("[SpriteSound][Harmony] cleanup failed. Restart DFU. " + ex); }
++        }
++
++        private void OnDestroy()
++        {
++            if (!ownsSession) return;
++            if (enteredPatchHelper) ReleaseHooks();
++            if (owner != null) owner.IsReady = false;
++            if (instance == this) instance = null;
++            SpriteSoundLog.EndSession();
++        }
++    }
++}
+--- 1.1/SpriteSoundIdentity.cs
++++ 1.4.3/SpriteSoundIdentity.cs
+@@ -1,10 +1,20 @@
++// RETAINED ORIGINAL CODE: this field and component carry the replacement name
++// across material changes. Our playback and grouping changes do not change its
++// meaning. It is neither a stable save-game identifier nor an ensemble label.
++// Provenance: compared with the user-supplied original files; see SOURCE-CHANGES.md.
++
++// Persistent sound-name tag used by replacement billboards.
++// NPC Flat Replacer can replace materials and textures after object creation.
++// This component keeps the intended sound identity available to the resolver.
++
+ using UnityEngine;
+ 
+ namespace SpriteSoundFramework
+ {
+-    // A simple component to store the texture name permanently on the object
+     public class SpriteSoundIdentity : MonoBehaviour
+     {
++        // Replacement name/prefix before resolver normalization.
++        // This is a sound lookup hint, not a unique ID for a physical NPC or animal.
+         public string SoundKey;
+     }
+-}
+\ No newline at end of file
++}
+--- 1.1/SpriteSoundKeyResolver.cs
++++ 1.4.3/SpriteSoundKeyResolver.cs
+@@ -1,3 +1,13 @@
++// RETAINED ORIGINAL CODE: lookup precedence and suffix cleanup are unchanged.
++// Investigate the resolved base key before diagnosing a missing WAV. Cleanup can
++// remove a trailing underscore-number even from a name resembling archive_record;
++// only the final vanilla fallback guarantees that archive_record spelling.
++// Changing normalization is a separate compatibility change, not a comment fix.
++// Provenance: compared with the user-supplied original files; see SOURCE-CHANGES.md.
++
++// Resolve a billboard to an SSF WAV/JSON lookup key.
++// Resolution order is custom identity, usable texture name, then vanilla archive/record.
++
+ using UnityEngine;
+ using DaggerfallWorkshop;
+ using System.Text.RegularExpressions;
+@@ -6,45 +16,41 @@
+ {
+     public static class SpriteSoundKeyResolver
+     {
+-        // Regex to remove trailing dash/underscore and optional numbers at the end
+-        // Matches: "-0", "-", "_0", "_"
++        // Normalize trailing dash/underscore suffixes using the existing filename convention.
++        // The rule removes a final separator and optional digits. It is applied to identity
++        // and texture names, not the archive_record fallback. This cleanup policy is
++        // preserved; changing it could affect existing replacement-asset names.
+         private static readonly Regex cleanupPattern = new Regex(@"[-_]\d*$|[-_]$");
+-
++        // Prefer saved identity, then texture name, then vanilla billboard IDs.
++        // Texture names containing atlas are skipped because a shared atlas does not
++        // identify one sprite. Remove the Unity instance suffix before normalization.
++        // A usable texture name returns immediately; this method does not check whether
++        // a matching sound file exists. The discovery hook performs that check later.
+         public static string ResolveKeyFromGameObject(GameObject go)
+         {
+-            if (go == null) return null;
+-
++            if (go == null)
++                return null;
+             string finalKey = null;
+-
+-            // --- STRATEGY 1: CHECK FOR IDENTITY TAG (NPC Flat Replacer Fix) ---
+-            // If the Harmony patch worked, the name is saved right here.
+             var identity = go.GetComponent<SpriteSoundIdentity>();
+             if (identity != null && !string.IsNullOrEmpty(identity.SoundKey))
+             {
+-                // Clean up the key (remove trailing "-" or "-0")
+                 finalKey = cleanupPattern.Replace(identity.SoundKey, "");
+-                
+-                // Debug.Log($"[SpriteSound] Found Identity: {identity.SoundKey} -> {finalKey}");
+                 return finalKey;
+             }
+ 
+-            // --- STRATEGY 2: TRY TEXTURE NAME (Loose Files / Other Mods) ---
+             Renderer rend = go.GetComponent<Renderer>();
+             if (rend != null && rend.sharedMaterial != null && rend.sharedMaterial.mainTexture != null)
+             {
+                 string texName = rend.sharedMaterial.mainTexture.name;
+-
+                 if (!string.IsNullOrEmpty(texName) && !texName.ToLower().Contains("atlas"))
+                 {
+                     if (texName.EndsWith(" (Instance)"))
+                         texName = texName.Substring(0, texName.Length - 11);
+-
+                     finalKey = cleanupPattern.Replace(texName, "");
+                     return finalKey;
+                 }
+             }
+ 
+-            // --- STRATEGY 3: FALLBACK TO VANILLA IDS ---
+             Billboard billboard = go.GetComponent<Billboard>();
+             if (billboard != null)
+             {
+@@ -58,4 +64,4 @@
+             return null;
+         }
+     }
+-}
+\ No newline at end of file
++}
+--- /dev/null
++++ 1.4.3/SpriteSoundLog.cs
+@@ -0,0 +1,216 @@
++// PATCH ADDITION: SSF messages previously went through Unity's log directly.
++// This writer adds mod-local diagnostics and a live Mod Options switch. It never
++// captures other mods' messages or controls any audio. Ordinary warnings/errors
++// still reach Unity when diagnostics are off, matching the former release policy.
++// A game session and a logging interval are different: one game session may
++// contain several on/off intervals but must rotate its files at most once.
++// Provenance: compared with the user-supplied original files; see SOURCE-CHANGES.md.
++
++// Optional diagnostic destination controlled by DFU Mod Options.
++// Keep diagnostics separate from playback: a disk error must not interrupt a sound.
++using System;
++using System.Globalization;
++using System.IO;
++using System.Text;
++using UnityEngine;
++
++namespace SpriteSoundFramework
++{
++    public static class SpriteSoundLog
++    {
++        // Keep one complete current run and one complete previous run.
++        // Rotate at the first enable in a new session; that may be during gameplay.
++        // Further enables in that session append and keep the previous-run file intact.
++        private static readonly object Gate = new object();
++        private static StreamWriter writer;
++        private static string modDirectory;
++        // initialized means an open attempt happened during this enabled interval;
++        // failed prevents repeated attempts on every message after an I/O error.
++        // ended blocks late callbacks after shutdown. begun prevents duplicate startup.
++        // rotated survives checkbox toggles and resets only for a new game session.
++        private static bool initialized;
++        private static bool failed;
++        private static bool ended;
++        private static bool rotated;
++        private static bool begun;
++        // Callers check this before collecting diagnostic samples or formatting text.
++        public static bool Enabled { get; private set; }
++
++        // Call once at the mod entry point, before other SSF components write messages.
++        // Unity's normal log receives a location notice on each successful open.
++        // With diagnostics enabled, SSF messages go to
++        // the dedicated files; this does not intercept messages from other mods.
++        public static void BeginSession(string loadedModDirectory, bool enable = false)
++        {
++            lock (Gate)
++            {
++                // A repeated initialization in the same run must not rotate twice.
++                if (begun && !ended) return;
++                begun = true;
++                CloseWriter();
++                modDirectory = loadedModDirectory;
++                initialized = false;
++                failed = false;
++                ended = false;
++                rotated = false;
++                Enabled = false;
++                Application.quitting -= EndSession;
++                Application.quitting += EndSession;
++            }
++            SetEnabled(enable);
++        }
++
++        // Applying the checkbox changes only diagnostics, never the audio session.
++        // Re-enabling within a run appends to that run; it does not rotate away evidence.
++        public static void SetEnabled(bool enable)
++        {
++            lock (Gate)
++            {
++                if (ended || enable == Enabled) return;
++                if (!enable)
++                {
++                    Info("[SpriteSound][Session] mod logging disabled");
++                    Enabled = false;
++                    CloseWriter();
++                    return;
++                }
++                Enabled = true;
++                initialized = false;
++                failed = false;
++                EnsureOpen();
++                Info("[SpriteSound][Session] mod logging enabled");
++            }
++        }
++
++        public static void Info(string message) { Write("INFO", message); }
++        public static void Warning(string message) { Write("WARN", message); }
++        public static void Error(string message) { Write("ERROR", message); }
++
++        // Closing also runs when the discovery hook is destroyed, covering the end
++        // of Editor Play Mode as well as quitting a standalone game. Late teardown
++        // messages are ignored until BeginSession starts another run.
++        public static void EndSession()
++        {
++            lock (Gate)
++            {
++                if (ended) return;
++                Write("INFO", "[SpriteSound][Session] debug logging ended");
++                ended = true;
++                Enabled = false;
++                CloseWriter();
++                Application.quitting -= EndSession;
++            }
++        }
++
++        // Each message line has a UTC timestamp, severity, and the original SSF
++        // message; comment-style open/resume headers use a shorter form. Runtime/DSP
++        // times inside playback messages still
++        // describe game/audio clocks. Those clocks are not recording timestamps.
++        private static void Write(string level, string message)
++        {
++            lock (Gate)
++            {
++                if (ended) return;
++                if (!Enabled)
++                {
++                    // Preserve actionable failures in Unity's normal log, as the old
++                    // release build did. Routine diagnostics remain completely quiet.
++                    if (level == "ERROR") Debug.LogError(message);
++                    else if (level == "WARN") Debug.LogWarning(message);
++                    return;
++                }
++                EnsureOpen();
++                if (!failed)
++                {
++                    try
++                    {
++                        string line = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)
++                            + " [" + level + "] " + message;
++                        writer.WriteLine(line);
++                        return;
++                    }
++                    catch (Exception ex) { Fail(ex); }
++                }
++                // Unity chooses Editor.log in the editor and Player.log in a normal
++                // standalone run. Respect that routing instead of guessing paths.
++                if (level == "ERROR") Debug.LogError(message);
++                else if (level == "WARN") Debug.LogWarning(message);
++                else Debug.Log(message);
++            }
++        }
++
++        // Opening is lazy: an off-only run must not create a directory or touch old logs.
++        // Take a write lock before backing up the previous run. If backup fails, preserve
++        // the current file and fall back to Unity. On re-enable, append and say "resumed"
++        // so the header cannot be mistaken for a game restart or a second rotation.
++        // The application gate protects logger state, not the rest of the game's objects.
++        private static void EnsureOpen()
++        {
++            if (initialized) return;
++            initialized = true;
++            try
++            {
++                // DFU supplies the directory containing the loaded .dfmod. This
++                // also follows custom mod locations instead of the process's working
++                // directory or a hard-coded AppData/StreamingAssets location.
++                if (string.IsNullOrWhiteSpace(modDirectory))
++                    throw new InvalidOperationException("DFU did not provide the mod directory.");
++                string folder = Path.Combine(Path.GetFullPath(modDirectory), "Logs", "SSF");
++                Directory.CreateDirectory(folder);
++                string current = Path.Combine(folder, "ssf.log");
++				string previous = Path.Combine(folder, "ssf-prev.log");
++
++                // Acquire the current file before rotating. A second game instance
++                // cannot replace the previous log while the first is still writing.
++                // Copy the old run before truncating it, so a failed backup leaves
++                // the current log intact. No temporary or numbered parts are made.
++                FileStream stream = new FileStream(current, FileMode.OpenOrCreate,
++                    FileAccess.ReadWrite, FileShare.Read);
++                bool reopening = rotated;
++                try
++                {
++                    if (!rotated && stream.Length > 0)
++                    {
++                        using (var backup = new FileStream(previous, FileMode.Create,
++                            FileAccess.Write, FileShare.Read))
++                            stream.CopyTo(backup);
++                    }
++                    if (rotated) stream.Position = stream.Length;
++                    else { stream.Position = 0; stream.SetLength(0); }
++                    rotated = true;
++                    writer = new StreamWriter(stream, new UTF8Encoding(false));
++                    stream = null; // The writer now owns and closes the file.
++                    writer.AutoFlush = true;
++                    writer.WriteLine((reopening ? "# SSF logging resumed (same session) " : "# SSF log session opened ") +
++                        DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
++                }
++                finally { if (stream != null) stream.Dispose(); }
++                Debug.Log("[SpriteSound] Debug log: " + current);
++            }
++            catch (Exception ex) { Fail(ex); }
++        }
++
++        // Logging is optional. Warn once, close the unusable file, and let Unity's
++        // normal log carry subsequent messages rather than retrying disk writes on
++        // every frame. A later off/on toggle deliberately permits a fresh attempt.
++        // No playback state or coroutine is changed here.
++        private static void Fail(Exception ex)
++        {
++            if (failed) return;
++            failed = true;
++            CloseWriter();
++            Debug.LogWarning("[SpriteSound] Dedicated logging unavailable; using Unity log. " + ex.Message);
++        }
++
++        private static void CloseWriter()
++        {
++            var previous = writer;
++            writer = null;
++            if (previous != null)
++            {
++                try { previous.Dispose(); }
++                catch (Exception) { /* Do not let shutdown of a debug file break gameplay. */ }
++            }
++        }
++    }
++}
+--- 1.1/SpriteSoundManager.cs
++++ 1.4.3/SpriteSoundManager.cs
+@@ -1,3 +1,14 @@
++// PATCH HISTORY: the supplied original source kept one global musician suffix and
++// start time. Random effect selection could also change that shared state.
++// Each local band now owns its selection and clock in SpriteSoundEnsembles;
++// ordinary random effects can no longer influence musicians. File indexing and
++// clip caching are retained. Logging is optional in this single unified build.
++// Provenance: compared with the user-supplied original files; see SOURCE-CHANGES.md.
++
++// Shared SSF clip cache, sound-file index, pause routing, and musician timeline.
++// One manager serves all emitters so the same decoded WAV can be reused.
++// When logging is enabled at startup, report the audio-device voice budget.
++
+ using System.Collections.Generic;
+ using System.IO;
+ using UnityEngine;
+@@ -7,24 +18,26 @@
+ {
+     public class SpriteSoundManager : MonoBehaviour
+     {
+-        public static SpriteSoundManager Instance { get; private set; }
++        public static SpriteSoundManager Instance
++        {
++            get;
++            private set;
++        }
+ 
+         public const string SoundsSubFolder = "SpriteSounds";
+-
+-        // CACHES
++        // The cache owns reusable decoded clips for the manager lifetime; stopping one
++        // emitter must not unload a clip another is using. It is not an eviction cache.
++        // Indexes describe files seen at startup. Adding WAVs or JSONs requires restart.
+         readonly Dictionary<string, AudioClip> clipCache = new Dictionary<string, AudioClip>();
+         readonly HashSet<SpriteSoundEmitter> emitters = new HashSet<SpriteSoundEmitter>();
+-        
+-        // INDICES
+         readonly HashSet<string> fileIndex = new HashSet<string>();
+         readonly HashSet<string> configIndex = new HashSet<string>();
++        bool isPaused = false;
++        private SpriteSoundEnsembles ensembles;
+ 
+-        bool isPaused = false;
+-        
+-        // --- NEW: Global Sync Variables ---
+-        public string CurrentSongForMusicians = null;
+-        public double MusicianStartTime { get; private set; } // Tracks WHEN the song started
+-
++        // Keep one persistent manager and build the sound/config indexes.
++        // The debug AudioConfig message reports the Unity voice budget; it does not
++        // change that budget. Destroying a duplicate prevents two managers broadcasting pause.
+         void Awake()
+         {
+             if (Instance != null && Instance != this)
+@@ -35,17 +48,23 @@
+ 
+             Instance = this;
+             DontDestroyOnLoad(gameObject);
+-            
+             BuildIndices();
++            ensembles = new SpriteSoundEnsembles(this);
++            if (SpriteSoundLog.Enabled)
++            {
++                AudioConfiguration audioConfig = AudioSettings.GetConfiguration();
++                SpriteSoundLog.Info($"[SpriteSound][AudioConfig] " + $"RealVoices={audioConfig.numRealVoices}, " + $"VirtualVoices={audioConfig.numVirtualVoices}, " + $"SampleRate={audioConfig.sampleRate}");
++            }
+         }
+ 
++        // Index top-level WAV and JSON filenames once at manager startup.
++        // An index stores names, not decoded audio. Clips are loaded on demand later.
++        // Files added during a running session are not automatically reindexed.
+         void BuildIndices()
+         {
+             fileIndex.Clear();
+             configIndex.Clear();
+-
+             string folder = Path.Combine(Application.streamingAssetsPath, "Sound", SoundsSubFolder);
+-
+             if (Directory.Exists(folder))
+             {
+                 string[] files = Directory.GetFiles(folder, "*.wav", SearchOption.TopDirectoryOnly);
+@@ -60,112 +79,116 @@
+                     configIndex.Add(Path.GetFileNameWithoutExtension(c));
+                 }
+ 
+-                Debug.Log($"[SpriteSound] Indexed {fileIndex.Count} sounds and {configIndex.Count} configs.");
++                SpriteSoundLog.Info($"[SpriteSound] Indexed {fileIndex.Count} sounds and {configIndex.Count} configs.");
+             }
+             else
+             {
+-                Debug.LogWarning($"[SpriteSound] Sound folder not found at: {folder}");
++                SpriteSoundLog.Warning($"[SpriteSound] Sound folder not found at: {folder}");
+             }
+         }
+ 
++        // Clear the singleton only if this is the current manager.
++        // A duplicate manager being destroyed must not erase the live instance.
+         void OnDestroy()
+         {
+             if (Instance == this)
++            {
++                ensembles?.Reset("manager-destroy");
+                 Instance = null;
++            }
+         }
+ 
++        // Broadcast pause changes to ordinary emitters; tick the conductor every frame.
++        // timeScale below 0.01 is the pause signal. Emitters handle their own range and
++        // loading state, including work that completes between manager updates.
+         void Update()
+         {
+             bool pausedNow = Time.timeScale < 0.01f;
+-            if (pausedNow == isPaused) return;
+-
+-            isPaused = pausedNow;
+-            foreach (var emitter in emitters)
++            if (pausedNow != isPaused)
+             {
+-                if (emitter != null) emitter.SetPaused(isPaused);
++                isPaused = pausedNow;
++                foreach (var emitter in emitters)
++                    if (emitter != null) emitter.SetPaused(isPaused);
+             }
++            ensembles?.Tick(emitters, pausedNow);
+         }
+ 
++        // Include an emitter in pause notifications.
++        // A set prevents duplicate registration from creating duplicate notifications.
+         public void RegisterEmitter(SpriteSoundEmitter emitter)
+         {
+-            if (emitter != null) emitters.Add(emitter);
++            if (emitter != null)
++                emitters.Add(emitter);
+         }
+ 
++        // Remove a destroyed emitter from pause notifications.
++        // The emitter calls this during cleanup; the manager does not own its GameObject.
+         public void UnregisterEmitter(SpriteSoundEmitter emitter)
+         {
+-            if (emitter != null) emitters.Remove(emitter);
++            if (emitter != null)
++                emitters.Remove(emitter);
+         }
+ 
++        // Return an already decoded clip when available.
++        // A cache hit avoids another WAV request; callers still validate the playback session.
+         public bool TryGetCachedClip(string key, out AudioClip clip)
+         {
+             return clipCache.TryGetValue(key, out clip);
+         }
+ 
++        // Store a successfully decoded clip for reuse.
++        // Null loads are not cached as successful results. Cache entries last for this manager.
+         public void CacheClip(string key, AudioClip clip)
+         {
+-            if (clip != null) clipCache[key] = clip;
++            if (clip != null)
++                clipCache[key] = clip;
+         }
+ 
++        // Check whether the startup index contains an exact WAV key.
++        // This checks the index rather than touching the filesystem for every sprite.
+         public bool HasSoundFile(string key)
+         {
+             return fileIndex.Contains(key);
+         }
+ 
++        // Attach when either a WAV or JSON exists for the resolved key.
++        // A config-only key can define frame sounds even if it has no base looping WAV.
+         public bool ShouldAttachEmitter(string key)
+         {
+             return fileIndex.Contains(key) || configIndex.Contains(key);
+         }
+ 
++        // Map a sound key to StreamingAssets/Sound/SpriteSounds.
++        // Append .wav only when needed. Existing filename conventions are preserved.
+         public string BuildFullPathForKey(string key)
+         {
+             string fileName = key.EndsWith(".wav") ? key : key + ".wav";
+             return Path.Combine(Application.streamingAssetsPath, "Sound", SoundsSubFolder, fileName);
+         }
+ 
+-        public string PickRandomMusicianTrack(string baseKey)
++        // Each band intersects these exact suffixes across its members. "-Tavern"
++        // must mean the same song arrangement for every instrument. A base WAV alone
++        // has no song identity, so it cannot silently substitute for a missing part.
++        internal List<string> MusicianSongs(string baseKey)
+         {
+-            if (CurrentSongForMusicians != null)
+-                return baseKey + "-" + CurrentSongForMusicians;
+-
+-            return PickRandomFromIndex(baseKey);
++            string prefix = baseKey + "-";
++            return fileIndex.Where(f => f.StartsWith(prefix, System.StringComparison.Ordinal) && f.Length > prefix.Length)
++                .Select(f => f.Substring(prefix.Length)).OrderBy(f => f, System.StringComparer.Ordinal).ToList();
+         }
+ 
++        // Ordinary random effects have no access to a band's song or clock.
++        // ORIGINAL COMPARISON: The shared helper originally changed CurrentSongForMusicians even for normal
++        // random effects. Variant selection now has no global song side effect. Candidates
++        // are sorted and use exact ordinal prefix matching, so seeded random sequences may
++        // select a different order than the old hash-set iteration did.
+         public string PickRandomVariant(string baseKey)
+         {
+-            return PickRandomFromIndex(baseKey);
++            var songs = MusicianSongs(baseKey);
++            return songs.Count == 0 ? baseKey : baseKey + "-" + songs[Random.Range(0, songs.Count)];
+         }
+ 
+-        private string PickRandomFromIndex(string baseKey)
+-        {
+-            var candidates = new List<string>();
+-            string prefix = baseKey + "-";
+-
+-            foreach (string file in fileIndex)
+-            {
+-                if (file.StartsWith(prefix))
+-                    candidates.Add(file);
+-            }
+-
+-            if (candidates.Count > 0)
+-            {
+-                string chosen = candidates[Random.Range(0, candidates.Count)];
+-                
+-                // If this is for a musician, update the shared track AND the start time
+-                if (CurrentSongForMusicians == null && chosen.StartsWith(baseKey + "-"))
+-                {
+-                     CurrentSongForMusicians = chosen.Substring(baseKey.Length + 1);
+-                     MusicianStartTime = AudioSettings.dspTime; // <--- SYNC TIMESTAMP
+-                }
+-                
+-                return chosen;
+-            }
+-
+-            return baseKey;
+-        }
+-
+-        public void ResetMusicianTrack()
+-        {
+-            CurrentSongForMusicians = null;
+-        }
++        // World transitions retire pending loads and scheduled starts together.
++        // Keep the historical entry-point name for the discovery hook.
++        public void ResetMusicianTrack() { ensembles?.Reset("world-transition"); }
+     }
+-}
+\ No newline at end of file
++}
+--- 1.1/SpriteSound_DFUIntegration.cs
++++ 1.4.3/SpriteSound_DFUIntegration.cs
+@@ -1,42 +1,70 @@
++// PATCH HISTORY: the supplied original source already had hybrid discovery scans and
++// replacement-billboard hooks. This version adds mod-local logging initialization,
++// the saved Mod Options callback, and orderly logger shutdown. Transition resets
++// now retire whole musician groups, including their pending loads and starts.
++// 1.4.2 adds a dependency bootstrap: discovery begins only after shared Harmony
++// startup cleanup and a second-frame check of SSF's installed hook ownership.
++// Discovery finds objects; it must not become a second owner of audio playback.
++// Provenance: compared with the user-supplied original files; see SOURCE-CHANGES.md.
++
++// DFU startup and billboard discovery for Sprite Sound Framework.
++// Scans discover eligible sprites. Emitters, not scans, own ongoing playback.
++
+ using UnityEngine;
+ using DaggerfallWorkshop;
+ using DaggerfallWorkshop.Game;
+ using DaggerfallWorkshop.Game.Utility.ModSupport;
+-using DaggerfallWorkshop.Game.Serialization; 
++using DaggerfallWorkshop.Game.Serialization;
+ using System.Collections;
++using DaggerfallWorkshop.Game.Utility.ModSupport.ModSettings;
+ using System.Reflection;
+-using System; 
++using System;
+ 
+ namespace SpriteSoundFramework
+ {
+     public static class SpriteSound_DFUIntegration
+     {
+         private static Mod mod;
+-
++        // 1.4.2: initialize diagnostics immediately, but let the bootstrap install hooks
++        // after the dependency has completed its Start cleanup. Creating the scanner
++        // here would allow discovery before that ordering check has succeeded.
+         [Invoke(StateManager.StateTypes.Start, 0)]
+         public static void Init(InitParams initParams)
+         {
++            // DFU can invoke entry points again; never start a second bootstrap/logger.
++            if (SpriteSoundHarmonyBootstrap.IsRunning) return;
+             mod = initParams.Mod;
+-            
+-            SpriteSound_NPCFRPatch.Init();
+-
+-            var go = new GameObject("SpriteSoundFramework_Hook");
++            mod.IsReady = false;
++            SpriteSoundLog.BeginSession(mod != null ? mod.DirPath : null);
++            // Load saved checkbox state before patches or emitters produce diagnostics.
++            mod.LoadSettingsCallback = ApplySettings;
++            mod.LoadSettings();
++            var go = new GameObject("SpriteSoundFramework_Bootstrap");
+             UnityEngine.Object.DontDestroyOnLoad(go);
+-            go.AddComponent<SpriteSoundHook>();
+-            
+-            Debug.Log("[SpriteSound] DFU integration init (Hybrid Scan Mode)");
++            go.AddComponent<SpriteSoundHarmonyBootstrap>().Configure(mod);
++        }
++        // DFU invokes this both for initial settings and when the player applies edits.
++        // Read its saved boolean; do not invent a second preference file. The callback
++        // only changes diagnostics. It must not rescan sprites or reset audio timelines.
++        // modsettings.json must be in the build manifest for this key to exist in DFU.
++        private static void ApplySettings(ModSettings settings, ModSettingsChange change)
++        {
++            SpriteSoundLog.SetEnabled(settings.GetValue<bool>("Options", "Enable Mod Logging"));
+         }
+     }
+ 
+     public class SpriteSoundHook : MonoBehaviour
+     {
+-        public static SpriteSoundHook Instance { get; private set; }
++        public static SpriteSoundHook Instance
++        {
++            get;
++            private set;
++        }
++
+         private float scanTimer = 0f;
+-        
+-        // SETTING: How often (in seconds) to scan for new blocks in Dungeons/Exteriors
+-        // 5.0f is a good balance between responsiveness and performance.
+-        private const float ScanInterval = 5.0f; 
+-
++        private const float ScanInterval = 5.0f;
++        // Publish the hook instance and begin the initial rapid scan sequence.
++        // The routine waits before its first scan; manager setup occurs in OnEnable.
+         private void Awake()
+         {
+             Instance = this;
+@@ -44,6 +72,8 @@
+             StartCoroutine("RapidScanRoutine");
+         }
+ 
++        // Ensure a manager exists and subscribe to load/transition events.
++        // Each event restarts discovery because the visible billboard set may change.
+         private void OnEnable()
+         {
+             EnsureManager();
+@@ -53,6 +83,8 @@
+             SaveLoadManager.OnLoad += OnSaveGameLoaded;
+         }
+ 
++        // Remove load/transition subscriptions.
++        // Unsubscription prevents a disabled hook from receiving later transition callbacks.
+         private void OnDisable()
+         {
+             PlayerEnterExit.OnTransitionInterior -= OnTransitionInterior;
+@@ -61,11 +93,20 @@
+             SaveLoadManager.OnLoad -= OnSaveGameLoaded;
+         }
+ 
++        // Close the debug file when this persistent hook is destroyed, including
++        // Editor Play Mode exit. This does not change discovery or audio ownership.
++        private void OnDestroy()
++        {
++            if (Instance == this) SpriteSoundLog.EndSession();
++        }
++
+         private void OnSaveGameLoaded(SaveData_v1 saveData) => RestartRapidScan();
+         private void OnTransitionInterior(PlayerEnterExit.TransitionEventArgs args) => RestartRapidScan();
+         private void OnTransitionDungeonInterior(PlayerEnterExit.TransitionEventArgs args) => RestartRapidScan();
+         private void OnTransitionExterior(PlayerEnterExit.TransitionEventArgs args) => RestartRapidScan();
+-
++        // Retire musician groups and replace the rapid discovery routine.
++        // Stop the named rapid routine before starting another; do not accumulate overlapping
++        // scan bursts after consecutive transitions.
+         private void RestartRapidScan()
+         {
+             SpriteSoundManager.Instance?.ResetMusicianTrack();
+@@ -73,45 +114,51 @@
+             StartCoroutine("RapidScanRoutine");
+         }
+ 
+-        // RAPID SCAN: Checks frequently for the first 8 seconds to catch initial load
++        // Scan sixteen times at half-second intervals after startup or a transition.
++        // The nominal eight-second window catches objects that appear over several frames.
++        // WaitForSeconds uses game time, so pausing can extend its real-world duration.
+         private IEnumerator RapidScanRoutine()
+         {
+-            for (int i = 0; i < 16; i++) 
++            for (int i = 0; i < 16; i++)
+             {
+                 yield return new WaitForSeconds(0.5f);
+                 ScanAllBillboards();
+             }
+         }
+ 
++        // Continue five-second discovery scans outside small interiors.
++        // Exteriors, dungeons, and castles may reveal additional objects as the player moves.
++        // Small buildings rely on the initial rapid scans because their contents load together.
+         private void Update()
+         {
+-            // "Small Building" = A house, shop, or tavern (Everything loads at once).
+-            bool isSmallBuilding = GameManager.Instance.IsPlayerInside 
+-                                   && !GameManager.Instance.IsPlayerInsideDungeon 
+-                                   && !GameManager.Instance.IsPlayerInsideCastle;
+-
+-            // If we are NOT in a small building (i.e. we are in Exterior, Dungeon, or Castle),
+-            // keep scanning periodically to catch new blocks loading in.
++            bool isSmallBuilding = GameManager.Instance.IsPlayerInside && !GameManager.Instance.IsPlayerInsideDungeon && !GameManager.Instance.IsPlayerInsideCastle;
+             if (!isSmallBuilding)
+             {
+                 scanTimer += Time.deltaTime;
+-                if (scanTimer >= ScanInterval) {
++                if (scanTimer >= ScanInterval)
++                {
+                     scanTimer = 0f;
+                     ScanAllBillboards();
+                 }
+             }
+         }
+ 
++        // Find active billboards and attach eligible emitters.
++        // This scans the loaded active billboard set, not just audible sources. Emitters
++        // perform their own distance checks before starting sounds.
+         private void ScanAllBillboards()
+         {
+-            if (SpriteSoundManager.Instance == null) EnsureManager();
+-
++            if (SpriteSoundManager.Instance == null)
++                EnsureManager();
+             foreach (var bb in UnityEngine.Object.FindObjectsOfType<Billboard>())
+             {
+-                if (bb != null) Attach(bb.gameObject);
+-            }
+-        }
+-
++                if (bb != null)
++                    Attach(bb.gameObject);
++            }
++        }
++
++        // Create the shared persistent manager only when missing.
++        // The manager owns indexes and cached clips, while the hook owns discovery.
+         private void EnsureManager()
+         {
+             if (SpriteSoundManager.Instance == null)
+@@ -122,26 +169,29 @@
+             }
+         }
+ 
++        // Resolve the sound key and create or reconfigure its emitter.
++        // Same-key rediscovery returns without restarting a healthy sound. A different key
++        // means the object has changed identity and needs full emitter reconfiguration.
++        // Keys with neither indexed WAV nor JSON are skipped.
++        // A suffixed WAV alone does not pass ShouldAttachEmitter for a base key.
++        // Supply that base key's JSON for a variant-only musician library. A missing
++        // emitter is a discovery/configuration issue before it is a synchronization issue.
++        // ORIGINAL COMPARISON: The original called Reactivate on every same-key scan. That call could restart
++        // a paused or not-yet-playing source. The current scanner returns for an existing
++        // same-key emitter; its own sensor/lifecycle code decides whether playback is due.
++        // Scan frequencies and transition subscriptions themselves are unchanged.
+         public void Attach(GameObject go)
+         {
+             string key = SpriteSoundKeyResolver.ResolveKeyFromGameObject(go);
+-            if (string.IsNullOrEmpty(key)) return;
+-
+-            if (!SpriteSoundManager.Instance.ShouldAttachEmitter(key)) return; 
+-
++            if (string.IsNullOrEmpty(key))
++                return;
++            if (!SpriteSoundManager.Instance.ShouldAttachEmitter(key))
++                return;
+             var emitter = go.GetComponent<SpriteSoundEmitter>();
+-            
+-            // Handle Pooled Objects / State Refresh
+             if (emitter != null)
+             {
+-                if (emitter.Key != key) 
+-                {
++                if (emitter.Key != key)
+                     emitter.Initialize(key, true);
+-                }
+-                else 
+-                {
+-                    emitter.Reactivate();
+-                }
+                 return;
+             }
+ 
+@@ -152,4 +202,4 @@
+             }
+         }
+     }
+-}
+\ No newline at end of file
++}
+--- 1.1/SpriteSound_NPCFRPatch.cs
++++ 1.4.3/SpriteSound_NPCFRPatch.cs
+@@ -1,145 +1,211 @@
++// 1.4.2: replace the loose-DLL loader and reflective Harmony calls with the
++// library supplied by daggerfall.harmony. Billboard identity postfixes below
++// retain 1.4.1 behavior; changing who loads Harmony must not change sound keys.
+ using UnityEngine;
+ using System.Reflection;
++using System.Runtime.CompilerServices;
++using System.Collections.Generic;
++using System.Linq;
+ using System;
+-using System.IO;
+-using DaggerfallWorkshop; // Needed for DaggerfallBillboard
++using DaggerfallWorkshop;
++using DaggerfallWorkshop.Game.Utility.ModSupport;
++using HarmonyLib;
+ 
+ namespace SpriteSoundFramework
+ {
+     public static class SpriteSound_NPCFRPatch
+     {
+-        // Configuration for Manual Loading
+-        private const string HarmonyAssemblyPath = "Mods/0Harmony.dll";
+         private const string HarmonyPatchId = "com.spritesound.npcfr_fix";
+-
+-        private static object harmonyInstance;
+-        private static Type harmonyType;
+-
+-        public static void Init()
+-        {
++        private static Harmony harmonyInstance;
++        private static readonly Dictionary<MethodInfo, MethodInfo> installedTargets = new Dictionary<MethodInfo, MethodInfo>();
++
++        // Check what the runtime already bound. Two copies can print the same
++        // name and version yet own different types. A list position or file path
++        // cannot tell us whether our patches use the provider's copy.
++        internal static bool CheckBinding(Type ssf, Type providerBase, Assembly[] loaded)
++        {
++            const string tag = "[SpriteSound][Harmony] ";
++            Assembly library = ssf.Assembly;
++            Assembly provider = providerBase == null ? null : providerBase.Assembly;
++            bool sameType = ReferenceEquals(ssf, providerBase);
++            bool sameAssembly = ReferenceEquals(library, provider);
++            var name = library.GetName();
++
++            // Numbers are local to this startup. Reserve #1 for the SSF binding,
++            // then number distinct objects even if their full names are identical.
++            var copies = new List<Assembly> { library };
++            if (provider != null && !sameAssembly) copies.Add(provider);
++            foreach (Assembly item in loaded)
++                if (item.GetName().Name == "0Harmony" &&
++                    !copies.Any(other => ReferenceEquals(item, other)))
++                    copies.Add(item);
++
++            string providerId = provider == null ? "missing" : sameAssembly ? "#1" : "#2";
++            string details = "ssf=#1 providerBase=" + providerId +
++                " sameType=" + sameType + " sameAssembly=" + sameAssembly +
++                " assemblies=" + string.Join(" | ", copies.Select((a, i) =>
++                    "#" + (i + 1) + " " + a.FullName).ToArray());
++
++            string error = null;
++            if (provider == null)
++                error = "HarmonyRef or its base type is missing. Check the Daggerfall.Harmony package.";
++            else if (name.Name != "0Harmony" || name.Version != new Version(2, 4, 2, 0))
++                error = "SSF requires 0Harmony 2.4.2.0. Check the provider version and conflicting copies.";
++            else if (!sameType || !sameAssembly)
++                error = "Different Harmony bindings. Load one provider first and isolate competing mods.";
++
++            if (error != null)
++            {
++                SpriteSoundLog.Error(tag + "binding=rejected " + error + " " + details);
++                return false;
++            }
++
++            SpriteSoundLog.Info(tag + "library=" + library.FullName);
++            string decision = tag + "binding=accepted extras=" + (copies.Count - 1) + " " + details;
++            // Called once before patching. A warning is useful even with file
++            // logging off. Success still depends on the two hook checks below.
++            if (copies.Count > 1)
++                SpriteSoundLog.Warning(decision + " Shared binding verified. Continuing to hook checks.");
++            else
++                SpriteSoundLog.Info(decision);
++            return true;
++        }
++
++        // NoInlining keeps Harmony binding out of the dependency-free bootstrap's
++        // early checks. No file lookup, Assembly.LoadFrom, or loose-DLL fallback is
++        // allowed here: that would silently restore the old conflicting setup.
++        [MethodImpl(MethodImplOptions.NoInlining)]
++        public static bool Init(Mod dependency)
++        {
++            if (harmonyInstance != null) return VerifyInstalled();
+             try
+             {
+-                // 1. Load Harmony DLL manually
+-                string fullPath = Path.Combine(Application.streamingAssetsPath, HarmonyAssemblyPath);
+-                if (!File.Exists(fullPath))
++                Type providerRef = dependency.GetCompiledType("Daggerfall.Harmony.HarmonyRef");
++                if (!CheckBinding(typeof(Harmony), providerRef == null ? null : providerRef.BaseType,
++                    AppDomain.CurrentDomain.GetAssemblies()))
++                    return false;
++                harmonyInstance = new Harmony(HarmonyPatchId);
++
++                // Vanilla cleanup is essential: it prevents a pooled billboard
++                // retaining a replacement sprite's key after becoming vanilla.
++                MethodInfo vanilla = typeof(DaggerfallBillboard).GetMethod("SetMaterial",
++                    new Type[] { typeof(int), typeof(int), typeof(int) });
++                if (vanilla == null)
++                    throw new MissingMethodException("DaggerfallBillboard.SetMaterial(int,int,int)");
++                PatchTarget(vanilla, nameof(Postfix_SetMaterial_Vanilla));
++
++                // NPCFR remains optional. Absence is expected in a vanilla setup;
++                // an installed but incompatible signature is a separate warning.
++                Type replacement = FindType("FlatReplacer.ReplacementBillboard");
++                if (replacement == null)
++                    SpriteSoundLog.Info("[SpriteSound][Harmony] NPCFR=absent (optional)");
++                else
+                 {
+-                    Debug.LogError($"[SpriteSound] Could not find Harmony DLL at {fullPath}");
+-                    return;
++                    MethodInfo target = replacement.GetMethod("SetMaterial", new Type[] {
++                        typeof(string), typeof(Vector2), typeof(Texture2D[]),
++                        typeof(int), typeof(int), typeof(bool) });
++                    if (target == null)
++                        SpriteSoundLog.Warning("[SpriteSound][Harmony] NPCFR=unsupported-signature; replacement identity hook unavailable. Check Flat Replacer version.");
++                    else
++                        PatchTarget(target, nameof(Postfix_SetMaterial_NPCFR));
+                 }
+-
+-                Assembly harmonyAssembly = Assembly.LoadFrom(fullPath);
+-                harmonyType = harmonyAssembly.GetType("HarmonyLib.Harmony");
+-                if (harmonyType == null) { Debug.LogError("[SpriteSound] Harmony type not found."); return; }
+-
+-                // 2. Instantiate Harmony
+-                ConstructorInfo ctor = harmonyType.GetConstructor(new[] { typeof(string) });
+-                harmonyInstance = ctor.Invoke(new object[] { HarmonyPatchId });
+-
+-                // 3. Find the Patch Method
+-                MethodInfo patchMethod = GetHarmonyPatchMethod();
+-                if (patchMethod == null) { Debug.LogError("[SpriteSound] Patch method not found."); return; }
+-
+-                // --- PATCH 1: NPC FLAT REPLACER (Adds Identity) ---
+-                // We use a helper to find the type safely since it might not be loaded yet or is in another assembly
+-                Type bbType = FindType("FlatReplacer.ReplacementBillboard");
+-                if (bbType != null)
+-                {
+-                    MethodInfo targetMethod = bbType.GetMethod("SetMaterial", 
+-                        new Type[] { typeof(string), typeof(Vector2), typeof(Texture2D[]), typeof(int), typeof(int), typeof(bool) });
+-
+-                    MethodInfo postfix = typeof(SpriteSound_NPCFRPatch).GetMethod(nameof(Postfix_SetMaterial_NPCFR), BindingFlags.Static | BindingFlags.Public);
+-
+-                    if (targetMethod != null && postfix != null)
+-                    {
+-                        PatchTarget(patchMethod, harmonyAssembly, targetMethod, postfix);
+-                    }
+-                }
+-
+-                // --- PATCH 2: VANILLA BILLBOARD (Removes Identity) ---
+-                MethodInfo vanillaMethod = typeof(DaggerfallBillboard).GetMethod("SetMaterial",
+-                    new Type[] { typeof(int), typeof(int), typeof(int) });
+-
+-                MethodInfo vanillaPostfix = typeof(SpriteSound_NPCFRPatch).GetMethod(nameof(Postfix_SetMaterial_Vanilla), BindingFlags.Static | BindingFlags.Public);
+-
+-                if (vanillaMethod != null && vanillaPostfix != null)
+-                {
+-                    PatchTarget(patchMethod, harmonyAssembly, vanillaMethod, vanillaPostfix);
+-                }
+-                
+-                Debug.Log("[SpriteSound] Patches applied manually (NPCFR + Vanilla cleanup).");
+-            }
+-            catch (Exception e)
+-            {
+-                Debug.LogError($"[SpriteSound] Error applying patches: {e}");
+-            }
+-        }
+-
+-        // --- HARMONY REFLECTION HELPERS ---
+-
+-        static MethodInfo GetHarmonyPatchMethod()
+-        {
+-            var patchMethods = harmonyType.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+-            foreach (var method in patchMethods)
+-            {
+-                if (method.Name != "Patch") continue;
+-                var parameters = method.GetParameters();
+-                // Check signature: Patch(MethodBase original, HarmonyMethod prefix, HarmonyMethod postfix, ...)
+-                if (parameters.Length >= 3 && parameters[0].ParameterType == typeof(MethodBase))
+-                {
+-                    return method;
+-                }
+-            }
++                if (VerifyInstalled()) return true;
++                SpriteSoundLog.Error("[SpriteSound][Harmony] Expected SSF postfix missing. Check competing patches.");
++                Shutdown();
++                return false;
++            }
++            catch (Exception ex)
++            {
++                SpriteSoundLog.Error("[SpriteSound][Harmony] Installation failed. Check the target signature and mod versions. " + ex);
++                Shutdown();
++                return false;
++            }
++        }
++
++        private static void PatchTarget(MethodInfo target, string postfixName)
++        {
++            MethodInfo postfix = typeof(SpriteSound_NPCFRPatch).GetMethod(postfixName);
++            harmonyInstance.Patch(target, postfix: new HarmonyMethod(postfix));
++            installedTargets.Add(target, postfix);
++            SpriteSoundLog.Info("[SpriteSound][Harmony] patched=" + target.DeclaringType.FullName + "." + target.Name);
++        }
++
++        // Check ownership AND the expected postfix, not merely whether someone
++        // patched this method. Called once after installation and again one frame
++        // later. This is not a promise that another mod cannot remove it afterward.
++        [MethodImpl(MethodImplOptions.NoInlining)]
++        public static bool VerifyInstalled()
++        {
++            if (harmonyInstance == null || installedTargets.Count == 0) return false;
++            foreach (var target in installedTargets)
++            {
++                var info = Harmony.GetPatchInfo(target.Key);
++                if (info == null || !info.Postfixes.Any(p => p.owner == HarmonyPatchId &&
++                    p.PatchMethod == target.Value))
++                    return false;
++            }
++            return true;
++        }
++
++        // Never call a global UnpatchAll. Rollback/shutdown removes only our owner
++        // ID, leaving every other mod's hooks intact. Also supports fresh Editor runs.
++        [MethodImpl(MethodImplOptions.NoInlining)]
++        public static void Shutdown()
++        {
++            try
++            {
++                if (harmonyInstance != null) harmonyInstance.UnpatchAll(HarmonyPatchId);
++            }
++            finally
++            {
++                installedTargets.Clear();
++                harmonyInstance = null;
++            }
++        }
++
++        // Search loaded assemblies for a named runtime type.
++        // The optional mod may live in a different assembly. A missing type simply prevents
++        // that target from being patched during this initialization pass.
++        static Type FindType(string fullName)
++        {
++            Type t = Type.GetType(fullName);
++            if (t != null)
++                return t;
++            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
++            {
++                t = asm.GetType(fullName);
++                if (t != null)
++                    return t;
++            }
++
+             return null;
+         }
+ 
+-        static void PatchTarget(MethodInfo patchMethod, Assembly harmonyAss, MethodInfo original, MethodInfo postfix)
+-        {
+-            Type harmonyMethodType = harmonyAss.GetType("HarmonyLib.HarmonyMethod");
+-            ConstructorInfo harmonyMethodCtor = harmonyMethodType.GetConstructor(new[] { typeof(MethodInfo) });
+-            object postfixObj = harmonyMethodCtor.Invoke(new object[] { postfix });
+-
+-            // Determine if Patch() takes 4 or 5 arguments (older vs newer Harmony versions)
+-            int paramCount = patchMethod.GetParameters().Length;
+-            if (paramCount == 5)
+-                patchMethod.Invoke(harmonyInstance, new object[] { original, null, postfixObj, null, null });
+-            else
+-                patchMethod.Invoke(harmonyInstance, new object[] { original, null, postfixObj, null });
+-        }
+-
+-        static Type FindType(string fullName)
+-        {
+-            Type t = Type.GetType(fullName);
+-            if (t != null) return t;
+-
+-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+-            {
+-                t = asm.GetType(fullName);
+-                if (t != null) return t;
+-            }
+-            return null;
+-        }
+-
+-        // --- POSTFIX LOGIC (Kept exactly as before) ---
+-
+-        // NPCFR: ADD TAG
++        // Save the replacement texture prefix as a persistent sound identity.
++        // Reuse the existing identity component if present; update it for the new material.
+         public static void Postfix_SetMaterial_NPCFR(MonoBehaviour __instance, string namePrefix)
+         {
+-            if (__instance == null || string.IsNullOrEmpty(namePrefix)) return;
++            if (__instance == null || string.IsNullOrEmpty(namePrefix))
++                return;
+             var identity = __instance.gameObject.GetComponent<SpriteSoundIdentity>();
+-            if (identity == null) identity = __instance.gameObject.AddComponent<SpriteSoundIdentity>();
++            if (identity == null)
++                identity = __instance.gameObject.AddComponent<SpriteSoundIdentity>();
+             identity.SoundKey = namePrefix;
+         }
+ 
+-        // VANILLA: REMOVE TAG (Cleanup)
++        // Schedule removal of a stale custom identity when vanilla material is assigned.
++        // Unity Destroy is deferred until later in the frame; this is not an immediate
++        // component removal. The tested cleanup behavior is preserved.
+         public static void Postfix_SetMaterial_Vanilla(MonoBehaviour __instance)
+         {
+-            if (__instance == null) return;
++            if (__instance == null)
++                return;
+             var identity = __instance.gameObject.GetComponent<SpriteSoundIdentity>();
+             if (identity != null)
+             {
+-                // We are reverting to vanilla, so destroy the custom tag to prevent stale IDs
+                 UnityEngine.Object.Destroy(identity);
+             }
+         }
+     }
+-}
+\ No newline at end of file
++}
++

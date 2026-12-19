@@ -31,7 +31,7 @@ class SchemaTests
         ModInfo info = null;
         serializer.TryDeserialize(FullSerializer.fsJsonParser.Parse(File.ReadAllText(
             Path.Combine(root, "SpriteSoundFramework.dfmod.json"))), ref info).AssertSuccess();
-        if (info.ModVersion != "1.4.2" || info.Dependencies.Length != 1)
+        if (info.ModVersion != "1.4.3" || info.Dependencies.Length != 1)
             throw new Exception("Incorrect version/dependency count.");
         var dependency = info.Dependencies[0];
         if (dependency.Name != "daggerfall.harmony" || dependency.IsOptional ||
@@ -44,7 +44,7 @@ class SchemaTests
             Path.Combine(root, "modsettings.json"))), ref settings).AssertSuccess();
         var key = settings["Options"]["Enable Mod Logging"] as ToggleKey;
         if (key == null || key.Value || key.Description !=
-            "Creates separate log file directory in the Mods Folder under 'SSF/Logs'. Used for diagnosing issues with the mod.")
+            "Creates separate log file directory in the Mods Folder under 'Logs/SSF'. Used for diagnosing issues with the mod.")
             throw new Exception("Logging toggle schema changed.");
         Console.WriteLine("PASS actual DFU logging toggle schema and default");
     }

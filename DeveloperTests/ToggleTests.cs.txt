@@ -19,7 +19,7 @@ class ToggleTests {
  static void Check(bool b,string s){if(!b)throw new Exception(s);checks++;Console.WriteLine("PASS "+s);}
  static string Read(string p){using(var r=new StreamReader(new FileStream(p,FileMode.Open,FileAccess.Read,FileShare.ReadWrite)))return r.ReadToEnd();}
  static void Main(){
- string root=Path.GetFullPath("work/toggle-tests-"+Guid.NewGuid().ToString("N"));string dir=Path.Combine(root,"SSF","Logs"),cur=Path.Combine(dir,"SSF.log"),prev=Path.Combine(dir,"SSF-prev.log");
+ string root=Path.GetFullPath("work/toggle-tests-"+Guid.NewGuid().ToString("N"));string dir=Path.Combine(root,"Logs","SSF"),cur=Path.Combine(dir,"ssf.log"),prev=Path.Combine(dir,"ssf-prev.log");
  SpriteSoundLog.BeginSession(root);SpriteSoundLog.Info("hidden");
  Check(!SpriteSoundLog.Enabled&&!Directory.Exists(dir)&&UnityEngine.Debug.Messages.Count==0,"Off default creates no directory and no routine Unity messages");
  SpriteSoundLog.SetEnabled(true);SpriteSoundLog.Info("first interval");Check(Read(cur).Contains("first interval"),"Enable opens and writes immediately");

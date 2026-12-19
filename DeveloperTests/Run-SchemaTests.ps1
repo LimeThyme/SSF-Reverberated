@@ -21,5 +21,8 @@ $arguments+="/reference:$DfuProjectDirectory/Assets/Resources/FullSerializer - U
 $arguments+=(Join-Path $PSScriptRoot 'SchemaTests.cs.txt')
 & $compiler @arguments
 if ($LASTEXITCODE -ne 0) {throw 'Schema test compilation failed.'}
-& $mono $exe $source $DfuProjectDirectory $UnityEditorDirectory | Tee-Object -FilePath (Join-Path $results 'results.txt')
+foreach ($folder in @($source,(Join-Path $DfuProjectDirectory 'Assets/Game/Mods/SSF-Reverberated-1.4.3'))) {
+$label=Split-Path $folder -Leaf
+& $mono $exe $folder $DfuProjectDirectory $UnityEditorDirectory | Tee-Object -FilePath (Join-Path $results "$label.txt")
 if ($LASTEXITCODE -ne 0) {throw 'DFU schema tests failed.'}
+}
